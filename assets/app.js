@@ -1244,6 +1244,16 @@ function renderFiscal(result) {
     ? 'Finance income, receipts and the closing net investment for each month.'
     : 'Interest, payments, depreciation and the closing liability and ROU asset for each month.';
   setText('monthlyCaption', monthlyCaption);
+  setText(
+    'monthlyNote',
+    'The roll-forward is built month by month: payments reduce the balance on the day they are made, ' +
+      'interest accrues on the reduced balance, and depreciation runs straight line. The first month ' +
+      'opens at the gross balance before any payment made at commencement, so it can differ from the ' +
+      'liability shown above by that payment. ' +
+      (result.input.dateSystem === 'BS'
+        ? 'Fiscal years follow the Bikram Sambat calendar.'
+        : 'Fiscal years follow the AD start date chosen in Reporting.'),
+  );
 }
 
 /** The date range under a fiscal-year label, in the reporting calendar. */
@@ -1260,8 +1270,8 @@ function renderMonthly(result) {
   const isLessor = result.input.perspective === 'lessor';
   const table = byId('monthlyTable');
   const head = isLessor
-    ? ['Month', 'Opening net investment', 'Finance income', 'Receipt', 'Closing net investment']
-    : ['Month', 'Opening liability', 'Interest', 'Payment', 'Closing liability', 'Depreciation', 'ROU closing'];
+    ? ['Month', 'Opening net investment', 'Finance income', 'Receipt', 'Closing net investment', 'Fiscal year']
+    : ['Month', 'Opening liability', 'Interest', 'Payment', 'Closing liability', 'Depreciation', 'ROU closing', 'Fiscal year'];
 
   table.querySelector('thead').innerHTML = `<tr>${head
     .map((label, index) => `<th class="${index ? 'num' : ''}">${escapeHtml(label)}</th>`)
@@ -1285,6 +1295,7 @@ function renderMonthly(result) {
         cells.push(numCell(row.depreciation ? fmt.money2(row.depreciation) : '—', row.depreciation ? '' : 'muted'));
         cells.push(numCell(fmt.money2(row.rouClosing)));
       }
+      cells.push(numCell(escapeHtml(row.fiscalLabel || '—'), 'muted'));
       return `<tr>${cells.join('')}</tr>`;
     })
     .join('');
