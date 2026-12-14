@@ -1,0 +1,6 @@
+node_modules/
+.qa/
+.qa-*.mjs
+.qa-*.png
+.DS_Store
+*.log
