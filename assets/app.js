@@ -1,11 +1,22 @@
 import {
   computeLease,
   DEFAULT_INPUT,
+  fiscalYearOf,
   periodicRate,
   addMonths,
   parseISO,
   round2,
 } from '../src/calc.js';
+import {
+  adIsoToBs,
+  bsDateToIso,
+  formatBsDate,
+  formatBsMonth,
+  daysInBsMonth,
+  BS_MONTH_NAMES,
+  BS_START_YEAR,
+  BS_END_YEAR,
+} from '../src/bs.js';
 import {
   createFormatter,
   currencySymbol,
@@ -14,6 +25,7 @@ import {
   downloadCSV,
 } from '../src/format.js';
 import { renderLineChart, renderBarChart } from '../src/chart.js';
+import { downloadXlsx } from '../src/xlsx.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -24,6 +36,7 @@ const setText = (id, text) => {
 };
 
 const FIELD_KEYS = [
+  'leaseName',
   'commencementDate',
   'termMonths',
   'frequency',
@@ -43,8 +56,11 @@ const FIELD_KEYS = [
   'purchaseCertain',
   'ownershipTransfer',
   'usefulLifeMonths',
+  'unguaranteedResidual',
+  'assetCarryingAmount',
   'fyStartMonth',
   'fyStartDay',
+  'showAdFy',
 ];
 
 const PERIOD_UNIT = { 1: 'month', 3: 'quarter', 6: 'half-year', 12: 'year' };
@@ -52,7 +68,9 @@ const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
+const BS_SHORT = ['Bai', 'Jes', 'Ash', 'Shra', 'Bhad', 'Ashw', 'Kar', 'Mans', 'Pou', 'Magh', 'Fal', 'Chai'];
 const STORAGE_KEY = 'sajilo-lease:v1';
+const PORTFOLIO_KEY = 'sajilo-lease:portfolio:v1';
 
 const PRESETS = {
   office: {
@@ -139,6 +157,7 @@ const state = {
   result: null,
   group: 'period',
   tab: 'overview',
+  portfolio: [],
 };
 
 let fmt = createFormatter();
@@ -149,6 +168,8 @@ let fmt = createFormatter();
 
 function init() {
   buildFiscalDayOptions();
+  buildBsPickers();
+  state.portfolio = readPortfolio();
 
   const shared = readHashState();
   const restored = shared || readStorage();
@@ -172,6 +193,16 @@ function buildFiscalDayOptions() {
     .join('');
 }
 
+function buildBsPickers() {
+  const year = byId('bsYear');
+  year.innerHTML = Array.from({ length: BS_END_YEAR - BS_START_YEAR + 1 }, (_, i) => BS_START_YEAR + i)
+    .map((y) => `<option value="${y}">${y}</option>`)
+    .join('');
+  byId('bsMonth').innerHTML = BS_MONTH_NAMES.map(
+    (name, index) => `<option value="${index + 1}">${name}</option>`,
+  ).join('');
+}
+
 /* ================================================================== *
  * Form <-> state
  * ================================================================== */
@@ -193,7 +224,17 @@ function readForm() {
     }
   }
 
+  // The lessor view exposes its own guaranteed-residual field; it maps onto
+  // the same residual value guarantee used by the lessee model.
+  if (input.perspective === 'lessor' && byId('guaranteedResidual')) {
+    input.residualGuarantee = byId('guaranteedResidual').value === ''
+      ? 0
+      : Number(byId('guaranteedResidual').value);
+  }
+
   input.timing = $('[data-timing].is-active')?.dataset.timing || 'advance';
+  input.perspective = state.input.perspective === 'lessor' ? 'lessor' : 'lessee';
+  input.dateSystem = state.input.dateSystem === 'BS' ? 'BS' : 'AD';
   input.formatLocale = state.input.formatLocale;
   input.currency = state.input.currency;
   return input;
@@ -215,6 +256,19 @@ function syncForm() {
     button.setAttribute('aria-pressed', String(active));
   });
 
+  $$('[data-perspective]').forEach((button) => {
+    const active = button.dataset.perspective === input.perspective;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+
+  $$('[data-date-system]').forEach((button) => {
+    const active = button.dataset.dateSystem === input.dateSystem;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+
+  if (byId('guaranteedResidual')) byId('guaranteedResidual').value = input.residualGuarantee ?? '';
   byId('currency').value = input.currency || 'NPR';
   $$('[data-locale]').forEach((button) => {
     const active = button.dataset.locale === (input.formatLocale || 'en-IN');
@@ -222,12 +276,40 @@ function syncForm() {
     button.setAttribute('aria-pressed', String(active));
   });
 
+  syncBsPicker();
   updateVisibility();
+}
+
+function syncBsPicker() {
+  const iso = state.input.commencementDate;
+  const bs = adIsoToBs(iso);
+  if (!bs) {
+    setText('bsDateHelp', 'Bikram Sambat dates are available from 1943 to 2143 AD.');
+    return;
+  }
+  byId('bsYear').value = String(bs.y);
+  byId('bsMonth').value = String(bs.m);
+  renderBsDays(bs.y, bs.m, bs.d);
+  setText(
+    'bsDateHelp',
+    `Gregorian ${shortDate(iso)} · ${formatBsDate(bs)} BS. Changing the BS date updates the lease.`,
+  );
+}
+
+function renderBsDays(year, month, selectedDay) {
+  const length = daysInBsMonth(year, month);
+  const select = byId('bsDay');
+  select.innerHTML = Array.from({ length }, (_, i) => i + 1)
+    .map((d) => `<option value="${d}">${d}</option>`)
+    .join('');
+  select.value = String(Math.min(Math.max(1, selectedDay || 1), length));
 }
 
 function updateVisibility() {
   const input = state.input;
   const symbol = currencySymbol(input.currency);
+  const isLessor = input.perspective === 'lessor';
+  const isBs = input.dateSystem === 'BS';
 
   byId('vatRateWrap').hidden = !input.vatInclusive;
   byId('escalationValueWrap').hidden = input.escalationMode === 'none';
@@ -236,12 +318,57 @@ function updateVisibility() {
   byId('escalationSuffix').textContent =
     input.escalationMode === 'amount' ? input.currency || 'NPR' : '%';
 
-  const lifeMatters = Boolean(input.ownershipTransfer || input.purchaseCertain);
+  const lifeMatters = !isLessor && Boolean(input.ownershipTransfer || input.purchaseCertain);
   byId('usefulLifeWrap').hidden = !lifeMatters;
   if (lifeMatters && !Number(byId('usefulLifeMonths').value)) {
     byId('usefulLifeMonths').value = input.termMonths || 60;
     state.input.usefulLifeMonths = Number(input.termMonths) || 60;
   }
+
+  // Lessee-only fields disappear in the lessor view.
+  for (const id of [
+    'prepaidWrap',
+    'incentivesWrap',
+    'restorationWrap',
+    'purchaseWrap',
+    'purchaseCertainWrap',
+    'ownershipTransferWrap',
+    'usefulLifeWrap',
+  ]) {
+    const node = byId(id);
+    if (node) node.hidden = isLessor;
+  }
+  const residualField = byId('residualGuarantee')?.closest('.field');
+  if (residualField) residualField.hidden = isLessor;
+  const endOfTermGroup = byId('residualGuarantee')?.closest('details');
+  if (endOfTermGroup) endOfTermGroup.hidden = isLessor;
+  byId('lessorGroup').hidden = !isLessor;
+
+  byId('rateLabel').innerHTML = isLessor
+    ? 'Rate implicit in the lease <span class="unit">% p.a.</span>'
+    : 'Incremental borrowing rate <span class="unit">% p.a.</span>';
+  setText(
+    'rateHelp',
+    isLessor
+      ? 'The rate that discounts the lease receipts and any unguaranteed residual to the asset’s fair value (NFRS 16.26–28).'
+      : 'Use the rate implicit in the lease if readily determinable; otherwise the lessee’s incremental borrowing rate (NFRS 16.26–28).',
+  );
+  byId('paymentLabel').innerHTML = isLessor
+    ? 'Lease receipt <span class="unit">per period</span>'
+    : 'Lease payment <span class="unit">per period</span>';
+
+  const idcHelp = byId('idcHelp');
+  if (idcHelp) {
+    idcHelp.textContent = isLessor
+      ? 'Charged to profit or loss on day one in this lessor model.'
+      : 'Incremental costs of obtaining the lease, capitalised into the ROU asset.';
+  }
+
+  byId('adDateWrap').hidden = isBs;
+  byId('bsDateWrap').hidden = !isBs;
+  byId('fyStartWrap').hidden = isBs;
+  byId('fyFixedWrap').hidden = !isBs;
+  byId('showAdFyWrap').hidden = !isBs;
 
   $$('[data-currency-symbol]').forEach((node) => {
     node.textContent = symbol;
@@ -249,8 +376,12 @@ function updateVisibility() {
 
   byId('timingHelp').textContent =
     input.timing === 'advance'
-      ? 'Paid at the start of each period. The first payment is made at commencement.'
-      : 'Paid at the end of each period.';
+      ? isLessor
+        ? 'Receipts at the start of each period. The first receipt is collected at commencement.'
+        : 'Paid at the start of each period. The first payment is made at commencement.'
+      : isLessor
+        ? 'Receipts at the end of each period.'
+        : 'Paid at the end of each period.';
 
   const annual = Number(input.annualRate) || 0;
   const freq = Number(input.frequency) || 1;
@@ -258,6 +389,25 @@ function updateVisibility() {
   byId('periodRateHelp').textContent =
     `Equivalent to ${rate.toFixed(4)}% per ${PERIOD_UNIT[freq] || 'period'} ` +
     `(${input.rateConvention === 'nominal' ? 'nominal' : 'effective annual'} convention).`;
+
+  // BS help line stays in step with the AD date.
+  if (isBs) {
+    const bs = adIsoToBs(input.commencementDate);
+    if (bs) {
+      setText(
+        'bsDateHelp',
+        `Gregorian ${shortDate(input.commencementDate)} · ${formatBsDate(bs)} BS. Changing the BS date updates the lease.`,
+      );
+    }
+  } else {
+    const bs = adIsoToBs(input.commencementDate);
+    setText(
+      'dateHelp',
+      bs
+        ? `Bikram Sambat: ${formatBsDate(bs)} (${formatBsMonth(bs)}).`
+        : 'The date the lessee obtains control of the asset.',
+    );
+  }
 }
 
 /* ================================================================== *
@@ -295,19 +445,27 @@ function renderAll() {
   renderSchedule(result);
   renderJournal(result);
   renderFiscal(result);
+  renderMonthly(result);
+  renderPortfolio();
   renderCharts(result);
 }
 
 function renderPrintMeta(result) {
   const input = result.input;
   const s = result.summary;
-  setText(
-    'printMeta',
-    `Commencement ${shortDate(input.commencementDate)} · Term ${s.termMonths} months · ` +
-      `${s.frequencyLabel} in ${s.timing} · Payment ${fmt.money2(input.payment)} · ` +
-      `IBR ${fmt.percent(input.annualRate)} p.a. (${input.rateConvention}) · ` +
-      `Currency ${input.currency}`,
-  );
+  const bs = adIsoToBs(input.commencementDate);
+  const parts = [
+    input.leaseName ? input.leaseName : null,
+    input.perspective === 'lessor' ? 'Lessor — finance lease' : 'Lessee',
+    input.dateSystem === 'BS' ? 'BS dates' : 'AD dates',
+    `Commencement ${shortDate(input.commencementDate)}${bs && input.dateSystem === 'BS' ? ` (${formatBsDate(bs)})` : ''}`,
+    `Term ${s.termMonths} months`,
+    `${s.frequencyLabel} in ${s.timing}`,
+    `${input.perspective === 'lessor' ? 'Receipt' : 'Payment'} ${fmt.money2(input.payment)}`,
+    `${input.perspective === 'lessor' ? 'Rate' : 'IBR'} ${fmt.percent(input.annualRate)} p.a. (${input.rateConvention})`,
+    `Currency ${input.currency}`,
+  ].filter(Boolean);
+  setText('printMeta', parts.join(' · '));
 }
 
 /* ================================================================== *
@@ -316,7 +474,54 @@ function renderPrintMeta(result) {
 
 function renderKpis(result) {
   const s = result.summary;
+  const isLessor = result.input.perspective === 'lessor';
 
+  if (isLessor) {
+    byId('kpiLiabilityLabel').innerHTML = 'Net investment <span>in the lease</span>';
+    setText('kpiLiability', fmt.money2(s.netInvestmentInitial));
+    byId('kpiLiability').title = fmt.money2(s.netInvestmentInitial);
+    setText(
+      'kpiLiabilitySub',
+      s.commencementPayments > 0
+        ? `${fmt.money(s.commencementPayments)} collected on day one · gross ${fmt.money(s.netInvestmentGross)}`
+        : `PV of ${s.numberOfPayments} receipt${s.numberOfPayments === 1 ? '' : 's'} + residual`,
+    );
+
+    byId('kpiRouLabel').textContent = 'Gross investment';
+    setText('kpiRou', fmt.money2(s.grossInvestment));
+    byId('kpiRou').title = fmt.money2(s.grossInvestment);
+    setText(
+      'kpiRouSub',
+      s.unguaranteedResidual > 0
+        ? `Receipts + ${fmt.money(s.unguaranteedResidual)} unguaranteed residual`
+        : 'Undiscounted receipts over the term',
+    );
+
+    byId('kpiInterestLabel').innerHTML = 'Finance income <span>over the term</span>';
+    setText('kpiInterest', fmt.money2(s.totalFinanceIncome));
+    byId('kpiInterest').title = fmt.money2(s.totalFinanceIncome);
+    setText(
+      'kpiInterestSub',
+      `${fmt.percent((s.unearnedFinanceIncome / (s.grossInvestment || 1)) * 100, 1)} of gross investment`,
+    );
+
+    byId('kpiPaymentsLabel').textContent = 'Total receipts';
+    setText('kpiPayments', fmt.money2(s.totalReceipts));
+    byId('kpiPayments').title = fmt.money2(s.totalReceipts);
+    setText(
+      'kpiPaymentsSub',
+      s.totalVat > 0 ? `Net of VAT · ${fmt.money(s.totalCash)} cash collected` : `Undiscounted, over ${s.numberOfPayments} periods`,
+    );
+
+    setText(
+      'liveSummary',
+      `Calculation updated. Net investment ${fmt.money2(s.netInvestmentInitial)}. ` +
+        `Gross investment ${fmt.money2(s.grossInvestment)}. Finance income ${fmt.money2(s.totalFinanceIncome)}.`,
+    );
+    return;
+  }
+
+  byId('kpiLiabilityLabel').innerHTML = 'Lease liability <span>at commencement</span>';
   setText('kpiLiability', fmt.money2(s.liabilityInitial));
   byId('kpiLiability').title = `${fmt.money2(s.liabilityInitial)} at commencement`;
   setText(
@@ -326,14 +531,17 @@ function renderKpis(result) {
       : `PV of ${s.numberOfPayments} payment${s.numberOfPayments === 1 ? '' : 's'} at ${fmt.percent(s.annualRate)} p.a.`,
   );
 
+  byId('kpiRouLabel').textContent = 'Right-of-use asset';
   setText('kpiRou', fmt.money2(s.rouAsset));
   byId('kpiRou').title = fmt.money2(s.rouAsset);
   setText('kpiRouSub', `${fmt.money(s.monthlyDepreciation)} per month over ${s.depreciationMonths} months`);
 
+  byId('kpiInterestLabel').innerHTML = 'Finance cost <span>over the term</span>';
   setText('kpiInterest', fmt.money2(s.totalInterest));
   byId('kpiInterest').title = fmt.money2(s.totalInterest);
   setText('kpiInterestSub', `${fmt.percent(s.interestShare * 100, 1)} of undiscounted payments`);
 
+  byId('kpiPaymentsLabel').textContent = 'Total lease payments';
   setText('kpiPayments', fmt.money2(s.totalNetPayments));
   byId('kpiPayments').title = fmt.money2(s.totalNetPayments);
   if (s.totalVat > 0) {
@@ -357,8 +565,51 @@ function renderKpis(result) {
  * ================================================================== */
 
 function renderOverview(result) {
+  const isLessor = result.input.perspective === 'lessor';
+  if (isLessor) renderLessorBuild(result);
+  else renderLesseeBuild(result);
+
+  // Integrity checks
+  const passed = result.checks.filter((c) => c.pass).length;
+  byId('checksList').innerHTML = result.checks
+    .map(
+      (check) => `
+      <li>
+        <span class="check-icon ${check.pass ? 'pass' : 'fail'}" aria-hidden="true">${check.pass ? '✓' : '!'}</span>
+        <span class="check-text">
+          <strong>${escapeHtml(check.label)}</strong>
+          <span>${escapeHtml(check.detail)}${
+            check.pass ? '' : ` — expected ${fmt.money2(check.expected)}, got ${fmt.money2(check.actual)}`
+          }</span>
+        </span>
+      </li>`,
+    )
+    .join('');
+
+  const summaryPill = byId('checkSummary');
+  summaryPill.textContent = passed === result.checks.length ? 'All checks pass' : 'Review required';
+  summaryPill.className = `pill ${passed === result.checks.length ? 'pill-teal' : 'pill-amber'}`;
+
+  renderAdvisory(result);
+
+  // Warnings
+  const warningsCard = byId('warningsCard');
+  if (result.warnings.length) {
+    warningsCard.hidden = false;
+    byId('warningsList').innerHTML = result.warnings
+      .map((warning) => `<li>${escapeHtml(warning)}</li>`)
+      .join('');
+  } else {
+    warningsCard.hidden = true;
+  }
+}
+
+function renderLesseeBuild(result) {
   const s = result.summary;
   const comp = s.rouComponents;
+
+  byId('buildCardTitle').textContent = 'Day-one build-up';
+  byId('buildCardNote').textContent = 'How the right-of-use asset is measured (NFRS 16.24).';
 
   const rows = [
     ['Lease liability at commencement', 'PV of lease payments not paid on day one', comp.liability],
@@ -391,30 +642,128 @@ function renderOverview(result) {
        <td>Right-of-use asset</td>
        <td class="num">${fmt.money2(s.rouAsset)}</td>
      </tr>`;
+}
 
-  // Integrity checks
-  const passed = result.checks.filter((c) => c.pass).length;
-  byId('checksList').innerHTML = result.checks
-    .map(
-      (check) => `
-      <li>
-        <span class="check-icon ${check.pass ? 'pass' : 'fail'}" aria-hidden="true">${check.pass ? '✓' : '!'}</span>
-        <span class="check-text">
-          <strong>${escapeHtml(check.label)}</strong>
-          <span>${escapeHtml(check.detail)}${
-            check.pass ? '' : ` — expected ${fmt.money2(check.expected)}, got ${fmt.money2(check.actual)}`
-          }</span>
-        </span>
-      </li>`,
-    )
-    .join('');
+function renderLessorBuild(result) {
+  const s = result.summary;
+  const residualPV =
+    s.unguaranteedResidual > 0
+      ? round2(s.unguaranteedResidual / Math.pow(1 + s.periodRate, s.numberOfPayments))
+      : 0;
+  const receiptsPV = round2(s.netInvestmentGross - residualPV);
 
-  const summaryPill = byId('checkSummary');
-  summaryPill.textContent = passed === result.checks.length ? 'All checks pass' : 'Review required';
-  summaryPill.className = `pill ${passed === result.checks.length ? 'pill-teal' : 'pill-amber'}`;
+  byId('buildCardTitle').textContent = 'Net investment build-up';
+  byId('buildCardNote').textContent = "How the lessor's net investment is measured (NFRS 16.63–66).";
 
-  // Exemption advisory
+  const rows = [
+    [
+      'Lease receipts',
+      `Discounted at ${fmt.percent(s.periodRatePercent, 3)} per period`,
+      receiptsPV,
+    ],
+  ];
+  if (residualPV > 0) {
+    rows.push(['Unguaranteed residual value', 'Present value at the end of the term', residualPV]);
+  }
+
+  const memo = [
+    ['Gross investment', 'Undiscounted receipts plus unguaranteed residual', s.grossInvestment],
+    ['Unearned finance income', 'Released over the term at the effective rate', s.unearnedFinanceIncome],
+    ['Carrying amount of the asset', 'Derecognised on day one', s.assetCarryingAmount],
+  ];
+  if (Math.abs(s.profitOnSale) > 0.005) {
+    memo.push([
+      s.profitOnSale >= 0 ? 'Profit on sale' : 'Loss on sale',
+      s.profitOnSale >= 0 ? 'Net investment less carrying amount' : 'Carrying amount less net investment',
+      s.profitOnSale,
+    ]);
+  }
+
+  byId('rouBuildTable').querySelector('tbody').innerHTML =
+    rows
+      .map(
+        ([label, hint, value]) => `
+        <tr>
+          <td>${escapeHtml(label)}<span class="sub">${escapeHtml(hint)}</span></td>
+          <td class="num">${fmt.money2(value)}</td>
+        </tr>`,
+      )
+      .join('') +
+    `<tr class="total">
+       <td>Net investment (gross)<span class="sub">Before receipts collected at commencement</span></td>
+       <td class="num">${fmt.money2(s.netInvestmentGross)}</td>
+     </tr>` +
+    (s.commencementPayments > 0
+      ? `<tr>
+           <td>Less: receipt at commencement</td>
+           <td class="num">${fmt.money2(-s.commencementPayments)}</td>
+         </tr>
+         <tr class="total">
+           <td>Net investment at commencement</td>
+           <td class="num">${fmt.money2(s.netInvestmentInitial)}</td>
+         </tr>`
+      : '') +
+    `<tr class="row-group"><td colspan="2">Investment summary</td></tr>` +
+    memo
+      .map(
+        ([label, hint, value]) => `
+        <tr>
+          <td>${escapeHtml(label)}<span class="sub">${escapeHtml(hint)}</span></td>
+          <td class="num">${fmt.money2(value)}</td>
+        </tr>`,
+      )
+      .join('');
+}
+
+function renderAdvisory(result) {
   const advisory = byId('advisory');
+
+  if (result.input.perspective === 'lessor') {
+    const s = result.summary;
+    byId('advisoryTitle').textContent = 'Lessor classification';
+    byId('advisoryNote').textContent = 'Finance lease — substantially all risks and rewards transfer to the lessee.';
+    const cards = [
+      `<div class="advisory">
+        <span class="advisory-icon" aria-hidden="true">✓</span>
+        <div>
+          <strong>Finance lease — net investment method</strong>
+          <p>
+            The asset is derecognised and a net investment of ${fmt.money2(s.netInvestmentInitial)} is recognised.
+            Finance income of ${fmt.money2(s.totalFinanceIncome)} is released over the term on the
+            effective-interest basis, leaving ${fmt.money2(s.closingNetInvestment)}${
+              s.unguaranteedResidual > 0 ? ' of unguaranteed residual' : ''
+            } at the end of the term.
+          </p>
+          <p class="advisory-meta">
+            Gross investment ${fmt.money2(s.grossInvestment)} · unearned finance income
+            ${fmt.money2(s.unearnedFinanceIncome)}${
+              Math.abs(s.profitOnSale) > 0.005
+                ? ` · ${s.profitOnSale >= 0 ? 'profit' : 'loss'} on sale ${fmt.money2(Math.abs(s.profitOnSale))}`
+                : ''
+            }.
+          </p>
+        </div>
+      </div>`,
+      `<div class="advisory is-muted">
+        <span class="advisory-icon amber" aria-hidden="true">i</span>
+        <div>
+          <strong>Short-term and low-value exemptions</strong>
+          <p>
+            These exemptions belong to the lessee. A lessor still classifies the arrangement as a finance
+            or operating lease using the risks-and-rewards test. Operating-lease accounting — where the
+            asset stays on the lessor's books and rental income is recognised straight line — is not
+            modelled here.
+          </p>
+        </div>
+      </div>`,
+    ];
+    advisory.innerHTML = cards.join('');
+    return;
+  }
+
+  const s = result.summary;
+  byId('advisoryTitle').textContent = 'Recognition exemptions';
+  byId('advisoryNote').textContent = 'Short-term and low-value leases may be expensed instead.';
   const cards = [];
 
   if (result.exemption.shortTerm) {
@@ -461,17 +810,6 @@ function renderOverview(result) {
     </div>`);
 
   advisory.innerHTML = cards.join('');
-
-  // Warnings
-  const warningsCard = byId('warningsCard');
-  if (result.warnings.length) {
-    warningsCard.hidden = false;
-    byId('warningsList').innerHTML = result.warnings
-      .map((warning) => `<li>${escapeHtml(warning)}</li>`)
-      .join('');
-  } else {
-    warningsCard.hidden = true;
-  }
 }
 
 function firstYearCharge(result) {
@@ -489,6 +827,7 @@ function firstYearCharge(result) {
  * ================================================================== */
 
 function renderSchedule(result) {
+  const isLessor = result.input.perspective === 'lessor';
   const mode = state.group;
   const hasVat = result.summary.totalVat > 0.005;
   const table = byId('scheduleTable');
@@ -497,14 +836,15 @@ function renderSchedule(result) {
   let totals;
 
   if (mode === 'period') {
-    head.push('#', 'Period end', 'Opening liability', 'Interest accrued', 'Payment');
-    if (hasVat) head.push('VAT', 'Cash paid');
-    head.push('Closing liability', 'Depreciation', 'ROU carrying amount');
+    head.push('#', 'Period end', isLessor ? 'Opening net investment' : 'Opening liability', isLessor ? 'Finance income' : 'Interest accrued', isLessor ? 'Receipt' : 'Payment');
+    if (hasVat) head.push('VAT', isLessor ? 'Cash received' : 'Cash paid');
+    head.push(isLessor ? 'Closing net investment' : 'Closing liability');
+    if (!isLessor) head.push('Depreciation', 'ROU carrying amount');
 
     for (const row of result.rows) {
       const cells = [
         `<td class="muted">${row.kind === 'commencement' ? 'Day 1' : row.index}</td>`,
-        `<td>${shortDate(row.date)}</td>`,
+        `<td>${dateLabel(row.date)}</td>`,
         numCell(fmt.money2(row.opening)),
         numCell(fmt.money2(row.interest)),
         numCell(row.payment ? fmt.money2(row.payment) : '—', row.payment ? '' : 'muted'),
@@ -514,8 +854,10 @@ function renderSchedule(result) {
         cells.push(numCell(row.cash ? fmt.money2(row.cash) : '—', row.cash ? '' : 'muted'));
       }
       cells.push(numCell(fmt.money2(row.closing), 'strong'));
-      cells.push(numCell(row.depreciation ? fmt.money2(row.depreciation) : '—', row.depreciation ? '' : 'muted'));
-      cells.push(numCell(fmt.money2(row.rouClosing)));
+      if (!isLessor) {
+        cells.push(numCell(row.depreciation ? fmt.money2(row.depreciation) : '—', row.depreciation ? '' : 'muted'));
+        cells.push(numCell(fmt.money2(row.rouClosing)));
+      }
       body.push(`<tr>${cells.join('')}</tr>`);
     }
 
@@ -528,9 +870,10 @@ function renderSchedule(result) {
     };
   } else {
     const groups = groupSchedule(result, mode);
-    head.push('Period', 'Dates', 'Opening liability', 'Interest', 'Payments');
-    if (hasVat) head.push('VAT', 'Cash paid');
-    head.push('Closing liability', 'Depreciation', 'ROU at end');
+    head.push('Period', 'Dates', isLessor ? 'Opening net investment' : 'Opening liability', isLessor ? 'Finance income' : 'Interest', isLessor ? 'Receipts' : 'Payments');
+    if (hasVat) head.push('VAT', isLessor ? 'Cash received' : 'Cash paid');
+    head.push(isLessor ? 'Closing net investment' : 'Closing liability');
+    if (!isLessor) head.push('Depreciation', 'ROU at end');
 
     for (const group of groups) {
       const cells = [
@@ -545,8 +888,10 @@ function renderSchedule(result) {
         cells.push(numCell(group.cash ? fmt.money2(group.cash) : '—', group.cash ? '' : 'muted'));
       }
       cells.push(numCell(fmt.money2(group.closing), 'strong'));
-      cells.push(numCell(group.depreciation ? fmt.money2(group.depreciation) : '—', group.depreciation ? '' : 'muted'));
-      cells.push(numCell(fmt.money2(group.rou)));
+      if (!isLessor) {
+        cells.push(numCell(group.depreciation ? fmt.money2(group.depreciation) : '—', group.depreciation ? '' : 'muted'));
+        cells.push(numCell(fmt.money2(group.rou)));
+      }
       body.push(`<tr>${cells.join('')}</tr>`);
     }
 
@@ -575,13 +920,15 @@ function renderSchedule(result) {
     foot.push(numCell(fmt.money2(totals.cash), 'strong'));
   }
   foot.push('<td></td>');
-  foot.push(numCell(fmt.money2(totals.depreciation), 'strong'));
-  foot.push('<td></td>');
+  if (!isLessor) {
+    foot.push(numCell(fmt.money2(totals.depreciation), 'strong'));
+    foot.push('<td></td>');
+  }
   table.querySelector('tfoot').innerHTML = `<tr>${foot.join('')}</tr>`;
 
   setText(
     'scheduleCaption',
-    `${result.summary.frequencyLabel} payments in ${result.summary.timing} · ` +
+    `${result.summary.frequencyLabel} ${isLessor ? 'receipts' : 'payments'} in ${result.summary.timing} · ` +
       `${result.summary.numberOfPayments} periods · ` +
       `${fmt.percent(result.summary.periodRatePercent, 3)} per period · ` +
       `${fmt.percent(result.summary.annualRate)} p.a.`,
@@ -592,9 +939,11 @@ function renderSchedule(result) {
     'Each row covers the period since the previous row: interest and depreciation accrue over ' +
       'that period, and the payment shown is the one made on the row date. ' +
       (result.summary.timing === 'advance'
-        ? 'Payments in advance are made at the start of each period, so the Day 1 row shows the ' +
-          'liability before the commencement payment and its closing balance is the liability ' +
-          'measured under NFRS 16.'
+        ? `Payments in advance are made at the start of each period, so the Day 1 row shows the ${
+            isLessor ? 'net investment' : 'liability'
+          } before the commencement ${isLessor ? 'receipt' : 'payment'} and its closing balance is the ${
+            isLessor ? 'initial net investment' : 'liability measured under NFRS 16'
+          }.`
         : 'Payments in arrears are made at the end of each period.') +
       ' Rows are rounded to two decimals for display; the totals are computed on unrounded ' +
       'amounts, so a column may differ from its total by a few paisa.',
@@ -606,14 +955,11 @@ function groupSchedule(result, mode) {
   const out = [];
 
   for (const row of result.rows) {
-    let key;
-    let label;
-
     const start = parseISO(row.periodStart);
     const elapsed = (start.y - result.commencement.y) * 12 + (start.m - result.commencement.m);
     const year = Math.floor(elapsed / 12) + 1;
-    key = `Y${year}`;
-    label = `Year ${year}`;
+    const key = `Y${year}`;
+    const label = `Year ${year}`;
 
     if (!map.has(key)) {
       const group = {
@@ -660,14 +1006,15 @@ function groupSchedule(result, mode) {
  * Journal
  * ================================================================== */
 
-const AMOUNT = (entry, account, side) =>
-  entry.lines
-    .filter((line) => line.account === account)
-    .reduce((sum, line) => sum + line[side], 0);
-
 function renderJournal(result) {
+  const isLessor = result.input.perspective === 'lessor';
   const dayOne = result.journal[0];
   const table = byId('journalDayOne');
+
+  byId('journalDayOneTitle').textContent = 'Day 1 — initial recognition';
+  byId('journalDayOneNote').textContent = isLessor
+    ? 'Dr net investment in lease; Cr leased asset, profit on sale and cash.'
+    : 'Dr right-of-use asset; Cr lease liability, cash and provisions.';
 
   table.querySelector('tbody').innerHTML = dayOne.lines
     .map(
@@ -696,41 +1043,30 @@ function renderJournal(result) {
   pill.className = `pill ${balanced ? 'pill-teal' : 'pill-amber'}`;
 
   const entries = result.journal.slice(1);
+  const columns = journalColumns(entries);
   const matrix = byId('journalTable');
+
   matrix.querySelector('thead').innerHTML = `<tr>
       <th>Date</th>
       <th>Entry</th>
-      <th class="num">Dr Finance cost</th>
-      <th class="num">Dr Lease liability</th>
-      <th class="num">Dr VAT</th>
-      <th class="num">Cr Cash</th>
-      <th class="num">Dr Depreciation</th>
-      <th class="num">Cr Accum. dep.</th>
+      ${columns.map((column) => `<th class="num">${escapeHtml(column.label)}</th>`).join('')}
     </tr>`;
 
-  const totals = { interest: 0, liability: 0, vat: 0, cash: 0, depreciation: 0, accumulated: 0 };
+  const totals = columns.map(() => 0);
 
   matrix.querySelector('tbody').innerHTML = entries
     .map((entry) => {
-      const interest = AMOUNT(entry, 'Finance cost — lease interest', 'debit');
-      const liability = AMOUNT(entry, 'Lease liability', 'debit');
-      const vat = AMOUNT(entry, 'Input VAT receivable', 'debit');
-      const cash = AMOUNT(entry, 'Cash / bank', 'credit');
-      const depreciation = AMOUNT(entry, 'Depreciation — right-of-use asset', 'debit');
-      const accumulated = AMOUNT(entry, 'Accumulated depreciation — ROU', 'credit');
-
-      totals.interest += interest;
-      totals.liability += liability;
-      totals.vat += vat;
-      totals.cash += cash;
-      totals.depreciation += depreciation;
-      totals.accumulated += accumulated;
-
+      const cells = columns.map((column, index) => {
+        const value = entry.lines
+          .filter((line) => line.account === column.account && (line.debit ? 'debit' : 'credit') === column.side)
+          .reduce((sum, line) => sum + line[column.side], 0);
+        totals[index] += value;
+        return moneyOrDash(value);
+      });
       return `<tr>
-        <td>${shortDate(entry.date)}</td>
+        <td>${dateLabel(entry.date)}</td>
         <td class="muted">${escapeHtml(entry.label)}</td>
-        ${moneyOrDash(interest)}${moneyOrDash(liability)}${moneyOrDash(vat)}${moneyOrDash(cash)}
-        ${moneyOrDash(depreciation)}${moneyOrDash(accumulated)}
+        ${cells.join('')}
       </tr>`;
     })
     .join('');
@@ -742,10 +1078,38 @@ function renderJournal(result) {
   }
   matrixFoot.innerHTML = `<tr>
       <td colspan="2">Total</td>
-      ${moneyOrDash(totals.interest, 'strong')}${moneyOrDash(totals.liability, 'strong')}
-      ${moneyOrDash(totals.vat, 'strong')}${moneyOrDash(totals.cash, 'strong')}
-      ${moneyOrDash(totals.depreciation, 'strong')}${moneyOrDash(totals.accumulated, 'strong')}
+      ${totals.map((value) => moneyOrDash(value, 'strong')).join('')}
     </tr>`;
+
+  setText(
+    'journalNote',
+    isLessor
+      ? 'Finance income accretes the net investment (Dr Net investment, Cr Finance income) and each receipt ' +
+          'reduces it (Dr Cash, Cr Net investment), with VAT collected recorded as a payable. Every entry balances.'
+      : 'Dr Finance cost and Dr Lease liability are funded by Cr Cash; interest accretes back to the ' +
+          'liability. Depreciation is charged against accumulated depreciation. Each row balances.',
+  );
+}
+
+function journalColumns(entries) {
+  const map = new Map();
+  for (const entry of entries) {
+    for (const line of entry.lines) {
+      const side = line.debit ? 'debit' : 'credit';
+      const key = `${side}|${line.account}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          side,
+          account: line.account,
+          label: `${side === 'debit' ? 'Dr' : 'Cr'} ${line.account}`,
+        });
+      }
+    }
+  }
+  return [...map.values()].sort((a, b) =>
+    a.side === b.side ? a.account.localeCompare(b.account) : a.side === 'debit' ? -1 : 1,
+  );
 }
 
 function moneyOrDash(value, cls = '') {
@@ -759,66 +1123,365 @@ function moneyOrDash(value, cls = '') {
  * ================================================================== */
 
 function renderFiscal(result) {
+  const isLessor = result.input.perspective === 'lessor';
   const table = byId('fiscalTable');
-  table.querySelector('thead').innerHTML = `<tr>
-      <th>Fiscal year</th>
-      <th class="num">Interest</th>
-      <th class="num">Depreciation</th>
-      <th class="num">P&amp;L charge</th>
-      <th class="num">Principal repaid</th>
-      <th class="num">Cash paid</th>
-      <th class="num">Closing liability</th>
-      <th class="num">Closing ROU</th>
-    </tr>`;
+
+  const head = isLessor
+    ? [
+        'Fiscal year',
+        'Opening net investment',
+        'Additions',
+        'Finance income',
+        'Receipts applied',
+        'Closing net investment',
+        'Cash received',
+      ]
+    : [
+        'Fiscal year',
+        'Opening liability',
+        'Additions',
+        'Interest',
+        'Principal repaid',
+        'Closing liability',
+        'Opening ROU',
+        'Depreciation',
+        'Closing ROU',
+        'Cash paid',
+      ];
+
+  table.querySelector('thead').innerHTML = `<tr>${head
+    .map((label, index) => `<th class="${index ? 'num' : ''}">${escapeHtml(label)}</th>`)
+    .join('')}</tr>`;
 
   const totals = result.fiscal.reduce(
     (acc, row) => ({
+      additions: acc.additions + row.additions,
       interest: acc.interest + row.interest,
-      depreciation: acc.depreciation + row.depreciation,
-      pnl: acc.pnl + row.pnl,
-      principal: acc.principal + row.netPayments,
+      principal: acc.principal + row.principal,
       cash: acc.cash + row.cash,
+      depreciation: acc.depreciation + row.depreciation,
+      rouAdditions: acc.rouAdditions + row.rouAdditions,
     }),
-    { interest: 0, depreciation: 0, pnl: 0, principal: 0, cash: 0 },
+    { additions: 0, interest: 0, principal: 0, cash: 0, depreciation: 0, rouAdditions: 0 },
   );
 
   table.querySelector('tbody').innerHTML = result.fiscal
-    .map(
-      (row) => `<tr>
-        <td class="strong">${escapeHtml(row.label)}</td>
+    .map((row) => {
+      const fyLabelText =
+        row.system === 'BS' && result.input.showAdFy
+          ? `${row.label} · AD ${fiscalYearOf(parseISO(row.start), 7, 17).shortLabel}`
+          : row.label;
+      const fy = `<td class="fy">
+          <span class="strong">${escapeHtml(fyLabelText)}</span>
+          <span class="sub">${escapeHtml(fiscalRange(row))}</span>
+        </td>`;
+      if (isLessor) {
+        return `<tr>
+          ${fy}
+          ${numCell(fmt.money2(row.openingLiability))}
+          ${numCell(row.additions ? fmt.money2(row.additions) : '—', row.additions ? '' : 'muted')}
+          ${numCell(fmt.money2(row.interest))}
+          ${numCell(row.principal ? fmt.money2(row.principal) : '—', row.principal ? '' : 'muted')}
+          ${numCell(fmt.money2(row.closingLiability), 'strong')}
+          ${numCell(row.cash ? fmt.money2(row.cash) : '—', row.cash ? '' : 'muted')}
+        </tr>`;
+      }
+      return `<tr>
+        ${fy}
+        ${numCell(fmt.money2(row.openingLiability))}
+        ${numCell(row.additions ? fmt.money2(row.additions) : '—', row.additions ? '' : 'muted')}
         ${numCell(fmt.money2(row.interest))}
+        ${numCell(row.principal ? fmt.money2(row.principal) : '—', row.principal ? '' : 'muted')}
+        ${numCell(fmt.money2(row.closingLiability), 'strong')}
+        ${numCell(fmt.money2(row.openingRou))}
         ${numCell(fmt.money2(row.depreciation))}
-        ${numCell(fmt.money2(row.pnl), 'strong')}
-        ${numCell(row.netPayments ? fmt.money2(row.netPayments) : '—', row.netPayments ? '' : 'muted')}
+        ${numCell(fmt.money2(row.closingRou), 'strong')}
         ${numCell(row.cash ? fmt.money2(row.cash) : '—', row.cash ? '' : 'muted')}
-        ${numCell(fmt.money2(row.closingLiability))}
-        ${numCell(fmt.money2(row.closingRou))}
-      </tr>`,
-    )
+      </tr>`;
+    })
     .join('');
 
-  table.querySelector('tfoot').innerHTML = `<tr>
-      <td>Total</td>
-      ${numCell(fmt.money2(totals.interest), 'strong')}
-      ${numCell(fmt.money2(totals.depreciation), 'strong')}
-      ${numCell(fmt.money2(totals.pnl), 'strong')}
-      ${numCell(fmt.money2(totals.principal), 'strong')}
-      ${numCell(fmt.money2(totals.cash), 'strong')}
-      <td></td>
-      <td></td>
-    </tr>`;
+  const foot = isLessor
+    ? `<td>Total</td>
+       <td></td>
+       ${numCell(fmt.money2(totals.additions), 'strong')}
+       ${numCell(fmt.money2(totals.interest), 'strong')}
+       ${numCell(fmt.money2(totals.principal), 'strong')}
+       <td></td>
+       ${numCell(fmt.money2(totals.cash), 'strong')}`
+    : `<td>Total</td>
+       <td></td>
+       ${numCell(fmt.money2(totals.additions), 'strong')}
+       ${numCell(fmt.money2(totals.interest), 'strong')}
+       ${numCell(fmt.money2(totals.principal), 'strong')}
+       <td></td>
+       <td></td>
+       ${numCell(fmt.money2(totals.depreciation), 'strong')}
+       <td></td>
+       ${numCell(fmt.money2(totals.cash), 'strong')}`;
 
-  const fyLabel = `${result.input.fyStartDay} ${MONTH_NAMES[result.input.fyStartMonth - 1]}`;
+  table.querySelector('tfoot').innerHTML = `<tr>${foot}</tr>`;
+
+  const system = result.input.dateSystem === 'BS' ? 'Bikram Sambat' : 'AD';
+  const fyLabel =
+    result.input.dateSystem === 'BS'
+      ? '1 Shrawan – end of Ashadh'
+      : `${result.input.fyStartDay} ${MONTH_NAMES[result.input.fyStartMonth - 1]}`;
   setText(
     'fiscalCaption',
-    `Lease expense and cash flows by fiscal year, starting ${fyLabel}.`,
+    `Balance-sheet positions, lease expense and cash flows by ${system} fiscal year (${fyLabel}).`,
   );
   setText(
     'fiscalNote',
-    'Interest and depreciation are spread across the months they accrue in, so annual or quarterly ' +
-      'periods that straddle 1 Shrawan are split correctly. Cash flows sit in the year of payment. ' +
+    'Interest and depreciation are spread across the days they accrue in, so annual or quarterly ' +
+      'periods that straddle a fiscal-year boundary are split correctly. Cash flows sit in the year of ' +
+      'payment, and additions are shown in the year the lease is recognised. Opening balances carry ' +
+      'forward from one year to the next, so the columns form a complete roll-forward. ' +
       `Amounts in ${result.input.currency}, rounded for display.`,
   );
+
+  const monthlyCaption = isLessor
+    ? 'Finance income, receipts and the closing net investment for each month.'
+    : 'Interest, payments, depreciation and the closing liability and ROU asset for each month.';
+  setText('monthlyCaption', monthlyCaption);
+}
+
+/** The date range under a fiscal-year label, in the reporting calendar. */
+function fiscalRange(row) {
+  if (row.system === 'BS') {
+    const start = adIsoToBs(row.start);
+    const end = adIsoToBs(row.end);
+    if (start && end) return `${formatBsMonth(start)} – ${formatBsMonth(end)}`;
+  }
+  return rangeLabel(row.start, row.end);
+}
+
+function renderMonthly(result) {
+  const isLessor = result.input.perspective === 'lessor';
+  const table = byId('monthlyTable');
+  const head = isLessor
+    ? ['Month', 'Opening net investment', 'Finance income', 'Receipt', 'Closing net investment']
+    : ['Month', 'Opening liability', 'Interest', 'Payment', 'Closing liability', 'Depreciation', 'ROU closing'];
+
+  table.querySelector('thead').innerHTML = `<tr>${head
+    .map((label, index) => `<th class="${index ? 'num' : ''}">${escapeHtml(label)}</th>`)
+    .join('')}</tr>`;
+
+  table.querySelector('tbody').innerHTML = result.monthly
+    .map((row) => {
+      const bs = adIsoToBs(row.monthEnd);
+      const label =
+        result.input.dateSystem === 'BS' && bs
+          ? formatBsMonth(bs)
+          : `${MONTH_NAMES[parseISO(row.monthEnd).m - 1].slice(0, 3)} ${parseISO(row.monthEnd).y}`;
+      const cells = [
+        `<td>${escapeHtml(label)}</td>`,
+        numCell(fmt.money2(row.opening)),
+        numCell(fmt.money2(row.interest)),
+        numCell(row.payment ? fmt.money2(row.payment) : '—', row.payment ? '' : 'muted'),
+        numCell(fmt.money2(row.closing), 'strong'),
+      ];
+      if (!isLessor) {
+        cells.push(numCell(row.depreciation ? fmt.money2(row.depreciation) : '—', row.depreciation ? '' : 'muted'));
+        cells.push(numCell(fmt.money2(row.rouClosing)));
+      }
+      return `<tr>${cells.join('')}</tr>`;
+    })
+    .join('');
+}
+
+/* ================================================================== *
+ * Portfolio
+ * ================================================================== */
+
+const portfolioResults = new Map();
+
+function portfolioResult(entry) {
+  if (!portfolioResults.has(entry.id)) {
+    portfolioResults.set(entry.id, computeLease({ ...DEFAULT_INPUT, ...entry.input }));
+  }
+  return portfolioResults.get(entry.id);
+}
+
+function portfolioCharge(result) {
+  const full = result.fiscal.find((row) => row.months === 12);
+  return full ? full.pnl : result.fiscal[0]?.pnl || 0;
+}
+
+/** The balance-sheet amount a lease brings on day one, by perspective. */
+function portfolioExposure(summary) {
+  return summary.perspective === 'lessor' ? summary.netInvestmentInitial : summary.liabilityInitial;
+}
+
+/** The asset-side amount: ROU for a lessee, gross investment for a lessor. */
+function portfolioAsset(summary) {
+  return summary.perspective === 'lessor' ? summary.grossInvestment : summary.rouAsset;
+}
+
+function renderPortfolio() {
+  const list = state.portfolio;
+  const entries = list
+    .map((entry) => ({ entry, result: portfolioResult(entry) }))
+    .filter((item) => item.result.ok);
+
+  const isLessor = entries.some((item) => item.result.input.perspective === 'lessor');
+  const totalLiability = round2(
+    entries.reduce((sum, { result }) => sum + portfolioExposure(result.summary), 0),
+  );
+  const totalRou = round2(entries.reduce((sum, { result }) => sum + portfolioAsset(result.summary), 0));
+  const totalCharge = round2(entries.reduce((sum, { result }) => sum + portfolioCharge(result), 0));
+
+  setText('pfCount', String(entries.length));
+  setText('pfCountSub', entries.length ? 'Saved in this browser' : 'Nothing saved yet');
+  setText('pfLiability', entries.length ? fmt.money2(totalLiability) : '—');
+  setText('pfLiabilitySub', entries.length ? 'Liability at commencement' : 'At commencement');
+  setText('pfRou', entries.length ? fmt.money2(totalRou) : '—');
+  setText('pfRouSub', entries.length ? 'ROU asset at commencement' : 'At commencement');
+  setText('pfCharge', entries.length ? fmt.money2(totalCharge) : '—');
+  setText('pfChargeSub', entries.length ? 'First full year, interest / finance income + depreciation' : 'Interest + depreciation');
+  if (isLessor) {
+    setText('pfLiabilitySub', 'Liability / net investment at commencement');
+    setText('pfRouSub', 'ROU asset / gross investment');
+  }
+
+  byId('portfolioEmpty').hidden = entries.length > 0;
+  byId('portfolioTableWrap').hidden = entries.length === 0;
+  byId('portfolioActions').hidden = entries.length === 0;
+
+  const table = byId('portfolioTable');
+  table.querySelector('thead').innerHTML = `<tr>
+      <th>Lease</th>
+      <th>Commencement</th>
+      <th>Term</th>
+      <th class="num">Liability / net investment</th>
+      <th class="num">ROU / gross investment</th>
+      <th class="num">First full-year charge</th>
+      <th></th>
+    </tr>`;
+
+  table.querySelector('tbody').innerHTML = entries
+    .map(({ entry, result }) => {
+      const s = result.summary;
+      const input = result.input;
+      const sub = [
+        input.perspective === 'lessor' ? 'Lessor' : 'Lessee',
+        input.dateSystem === 'BS' ? 'BS' : 'AD',
+        s.frequencyLabel,
+        s.timing,
+      ].join(' · ');
+      return `<tr>
+        <td>
+          <span class="strong">${escapeHtml(entry.name)}</span>
+          <span class="sub">${escapeHtml(sub)}</span>
+        </td>
+        <td>${dateLabel(input.commencementDate, input.dateSystem)}<span class="sub">${s.termMonths} months</span></td>
+        <td class="muted">${fmt.percent(input.annualRate)}</td>
+        ${numCell(fmt.money2(portfolioExposure(s)))}
+        ${numCell(fmt.money2(portfolioAsset(s)))}
+        ${numCell(fmt.money2(portfolioCharge(result)))}
+        <td class="actions">
+          <button type="button" class="link-btn" data-load="${escapeHtml(entry.id)}">Open</button>
+          <button type="button" class="link-btn danger" data-remove="${escapeHtml(entry.id)}" aria-label="Remove ${escapeHtml(entry.name)}">Remove</button>
+        </td>
+      </tr>`;
+    })
+    .join('');
+
+  table.querySelector('tfoot').innerHTML = `<tr>
+      <td colspan="3">Total (${entries.length} lease${entries.length === 1 ? '' : 's'})</td>
+      ${numCell(fmt.money2(totalLiability), 'strong')}
+      ${numCell(fmt.money2(totalRou), 'strong')}
+      ${numCell(fmt.money2(totalCharge), 'strong')}
+      <td></td>
+    </tr>`;
+}
+
+function addToPortfolio() {
+  const result = state.result;
+  if (!result || !result.ok) {
+    toast('Finish the lease inputs first');
+    return;
+  }
+
+  const input = { ...state.input };
+  const existingCurrency = state.portfolio[0]?.input?.currency || input.currency;
+  if (state.portfolio.length && existingCurrency !== input.currency) {
+    toast(`The portfolio is kept in ${existingCurrency}. Clear it before adding ${input.currency} leases.`);
+    return;
+  }
+  const name = (input.leaseName || '').trim() || defaultLeaseName();
+  const fingerprint = JSON.stringify([
+    name,
+    input.commencementDate,
+    input.termMonths,
+    input.frequency,
+    input.timing,
+    input.payment,
+    input.annualRate,
+    input.escalationMode,
+    input.escalationValue,
+    input.perspective,
+  ]);
+
+  if (state.portfolio.some((entry) => entry.fingerprint === fingerprint)) {
+    toast('That lease is already in the portfolio');
+    return;
+  }
+
+  state.portfolio.push({
+    id: `lease-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    fingerprint,
+    input,
+    addedAt: new Date().toISOString(),
+  });
+  portfolioResults.clear();
+  savePortfolio();
+  renderPortfolio();
+  toast(`Added “${name}” to the portfolio`);
+}
+
+function defaultLeaseName() {
+  const base = state.input.leaseName?.trim();
+  if (base) return base;
+  const count = state.portfolio.length + 1;
+  return `Lease ${count}`;
+}
+
+function removeFromPortfolio(id) {
+  state.portfolio = state.portfolio.filter((entry) => entry.id !== id);
+  portfolioResults.delete(id);
+  savePortfolio();
+  renderPortfolio();
+  toast('Lease removed from the portfolio');
+}
+
+function openPortfolioLease(id) {
+  const entry = state.portfolio.find((item) => item.id === id);
+  if (!entry) return;
+  state.input = { ...DEFAULT_INPUT, ...entry.input };
+  syncForm();
+  recalc();
+  selectTab('overview');
+  toast(`Loaded “${entry.name}”`);
+}
+
+function readPortfolio() {
+  try {
+    const raw = localStorage.getItem(PORTFOLIO_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePortfolio() {
+  try {
+    localStorage.setItem(PORTFOLIO_KEY, JSON.stringify(state.portfolio));
+  } catch {
+    /* storage may be unavailable */
+  }
 }
 
 /* ================================================================== *
@@ -826,31 +1489,72 @@ function renderFiscal(result) {
  * ================================================================== */
 
 function renderCharts(result) {
+  const isLessor = result.input.perspective === 'lessor';
   const labels = result.rows.map((row) => {
+    if (result.input.dateSystem === 'BS') {
+      const bs = adIsoToBs(row.date);
+      if (bs) return `${BS_SHORT[bs.m - 1]} ${String(bs.y).slice(2)}`;
+    }
     const dt = parseISO(row.date);
     return `${MONTH_NAMES[dt.m - 1].slice(0, 3)} ${String(dt.y).slice(2)}`;
   });
 
-  renderLineChart(byId('chartLiability'), {
-    labels,
-    series: [
-      { name: 'Lease liability', color: '#B42318', values: result.rows.map((row) => row.closing) },
-      { name: 'ROU asset', color: '#0E7C66', values: result.rows.map((row) => row.rouClosing) },
-    ],
-    formatAxis: fmt.compact,
-    formatValue: fmt.money,
-    height: 240,
-  });
+  if (isLessor) {
+    let cumulative = 0;
+    const finance = result.rows.map((row) => {
+      cumulative += row.interest;
+      return cumulative;
+    });
+    renderLineChart(byId('chartLiability'), {
+      labels,
+      series: [
+        { name: 'Net investment', color: '#B42318', values: result.rows.map((row) => row.closing) },
+        { name: 'Finance income to date', color: '#0E7C66', values: finance },
+      ],
+      formatAxis: fmt.compact,
+      formatValue: fmt.money,
+      height: 240,
+    });
+    byId('chartLiabilityNote').textContent = 'Net investment unwinds as receipts and finance income are recognised.';
+    byId('chartLiabilityLegend').innerHTML =
+      '<span><i class="swatch" style="--swatch:#B42318"></i>Net investment</span>' +
+      '<span><i class="swatch" style="--swatch:#0E7C66"></i>Finance income to date</span>';
+  } else {
+    renderLineChart(byId('chartLiability'), {
+      labels,
+      series: [
+        { name: 'Lease liability', color: '#B42318', values: result.rows.map((row) => row.closing) },
+        { name: 'ROU asset', color: '#0E7C66', values: result.rows.map((row) => row.rouClosing) },
+      ],
+      formatAxis: fmt.compact,
+      formatValue: fmt.money,
+      height: 240,
+    });
+    byId('chartLiabilityNote').textContent = 'How the two carrying amounts unwind over the lease term.';
+    byId('chartLiabilityLegend').innerHTML =
+      '<span><i class="swatch" style="--swatch:#B42318"></i>Lease liability</span>' +
+      '<span><i class="swatch" style="--swatch:#0E7C66"></i>ROU asset</span>';
+  }
+
+  byId('chartPnlNote').textContent = isLessor
+    ? 'Finance income recognised in each fiscal year.'
+    : 'Interest and depreciation, the two components of lease expense.';
+  byId('chartPnlLegend').innerHTML = isLessor
+    ? '<span><i class="swatch" style="--swatch:#B42318"></i>Finance income</span>'
+    : '<span><i class="swatch" style="--swatch:#B42318"></i>Interest</span>' +
+      '<span><i class="swatch" style="--swatch:#E3A008"></i>Depreciation</span>';
 
   renderBarChart(byId('chartPnl'), {
     groups: result.fiscal
       .filter((row) => row.pnl > 0)
       .map((row) => ({
-        label: row.label.replace('FY ', ''),
-        segments: [
-          { name: 'Interest', value: row.interest, color: '#B42318' },
-          { name: 'Depreciation', value: row.depreciation, color: '#E3A008' },
-        ],
+        label: row.shortLabel || row.label.replace('FY ', ''),
+        segments: isLessor
+          ? [{ name: 'Finance income', value: row.interest, color: '#B42318' }]
+          : [
+              { name: 'Interest', value: row.interest, color: '#B42318' },
+              { name: 'Depreciation', value: row.depreciation, color: '#E3A008' },
+            ],
       })),
     formatAxis: fmt.compact,
     formatValue: fmt.money,
@@ -907,6 +1611,26 @@ function bindEvents() {
     });
   });
 
+  $$('[data-perspective]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.input.perspective = button.dataset.perspective;
+      syncForm();
+      recalc();
+    });
+  });
+
+  $$('[data-date-system]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.input.dateSystem = button.dataset.dateSystem;
+      syncForm();
+      recalc();
+    });
+  });
+
+  for (const id of ['bsYear', 'bsMonth', 'bsDay']) {
+    byId(id).addEventListener('change', onBsDateChange);
+  }
+
   byId('termChips').addEventListener('click', (event) => {
     const button = event.target.closest('[data-months]');
     if (!button) return;
@@ -924,6 +1648,8 @@ function bindEvents() {
       commencementDate: firstOfMonthISO(),
       formatLocale: state.input.formatLocale,
       currency: state.input.currency,
+      perspective: state.input.perspective,
+      dateSystem: state.input.dateSystem,
     };
     syncForm();
     recalc();
@@ -953,8 +1679,36 @@ function bindEvents() {
   });
 
   byId('downloadSchedule').addEventListener('click', exportSchedule);
+  byId('downloadScheduleXlsx').addEventListener('click', () => exportWorkbook(['schedule']));
   byId('downloadJournal').addEventListener('click', exportJournal);
+  byId('downloadJournalXlsx').addEventListener('click', () => exportWorkbook(['journal']));
   byId('downloadFiscal').addEventListener('click', exportFiscal);
+  byId('downloadFiscalXlsx').addEventListener('click', () => exportWorkbook(['summary', 'fiscal']));
+  byId('downloadMonthly').addEventListener('click', exportMonthly);
+  byId('xlsxBtn').addEventListener('click', () => exportWorkbook());
+  byId('addToPortfolio').addEventListener('click', addToPortfolio);
+  byId('downloadPortfolio').addEventListener('click', exportPortfolio);
+  byId('downloadPortfolioXlsx').addEventListener('click', () => exportWorkbook(['portfolio']));
+  byId('clearPortfolio').addEventListener('click', () => {
+    if (!state.portfolio.length) return;
+    if (!window.confirm('Remove every lease from the portfolio?')) return;
+    state.portfolio = [];
+    portfolioResults.clear();
+    savePortfolio();
+    renderPortfolio();
+    toast('Portfolio cleared');
+  });
+
+  byId('portfolioTable').addEventListener('click', (event) => {
+    const load = event.target.closest('[data-load]');
+    if (load) {
+      openPortfolioLease(load.dataset.load);
+      return;
+    }
+    const remove = event.target.closest('[data-remove]');
+    if (remove) removeFromPortfolio(remove.dataset.remove);
+  });
+
   byId('shareBtn').addEventListener('click', share);
   byId('printBtn').addEventListener('click', () => window.print());
 
@@ -962,6 +1716,21 @@ function bindEvents() {
     tab.addEventListener('click', () => selectTab(tab.dataset.tab));
     tab.addEventListener('keydown', onTabKeydown);
   });
+}
+
+function onBsDateChange(event) {
+  const year = Number(byId('bsYear').value);
+  const month = Number(byId('bsMonth').value);
+  if (event.target.id !== 'bsDay') {
+    renderBsDays(year, month, Number(byId('bsDay').value));
+  }
+  const day = Number(byId('bsDay').value);
+  const iso = bsDateToIso({ y: year, m: month, d: day });
+  if (!iso) return;
+  byId('commencementDate').value = iso;
+  state.input.commencementDate = iso;
+  updateVisibility();
+  recalc();
 }
 
 function onFormChange(event) {
@@ -978,6 +1747,8 @@ function applyPreset(name) {
     commencementDate: state.input.commencementDate,
     formatLocale: state.input.formatLocale,
     currency: state.input.currency,
+    perspective: state.input.perspective,
+    dateSystem: state.input.dateSystem,
     ...preset,
   };
   syncForm();
@@ -1012,102 +1783,311 @@ function selectTab(name, focus = false) {
     panel.hidden = panel.id !== `panel-${name}`;
   });
   if (name === 'overview' && state.result) renderCharts(state.result);
+  if (name === 'portfolio') renderPortfolio();
 }
 
 /* ================================================================== *
  * Export
  * ================================================================== */
 
-function exportSchedule() {
-  const result = state.result;
-  if (!result) return;
+function scheduleRows(result) {
+  const isLessor = result.input.perspective === 'lessor';
   const hasVat = result.summary.totalVat > 0.005;
   const rows = [];
 
-  const header = ['Period', 'Payment date', 'Period start', 'Period end', 'Opening liability', 'Interest', 'Payment', 'VAT', 'Cash paid', 'Closing liability', 'Depreciation', 'ROU carrying amount'];
-  rows.push(header);
+  const header = [
+    'Period',
+    isLessor ? 'Receipt date' : 'Payment date',
+    'Period start',
+    'Period end',
+    isLessor ? 'Opening net investment' : 'Opening liability',
+    isLessor ? 'Finance income' : 'Interest',
+    isLessor ? 'Receipt' : 'Payment',
+  ];
+  if (hasVat) header.push('VAT');
+  header.push(isLessor ? 'Cash received' : 'Cash paid', isLessor ? 'Closing net investment' : 'Closing liability');
+  if (!isLessor) header.push('Depreciation', 'ROU carrying amount');
+  rows.push(header.map((value) => ({ value, header: true })));
 
   for (const row of result.rows) {
+    const payDate = result.input.timing === 'advance' ? row.periodStart : row.periodEnd;
     const cells = [
       row.kind === 'commencement' ? 'Day 1' : row.index,
-      row.date,
+      payDate,
       row.periodStart,
       row.periodEnd,
-      row.opening.toFixed(2),
-      row.interest.toFixed(2),
-      row.payment.toFixed(2),
+      round2(row.opening),
+      round2(row.interest),
+      round2(row.payment),
     ];
-    if (hasVat) cells.push(row.vat.toFixed(2), row.cash.toFixed(2));
-    else cells.push(row.cash.toFixed(2));
-    cells.push(row.closing.toFixed(2), row.depreciation.toFixed(2), row.rouClosing.toFixed(2));
+    if (hasVat) cells.push(round2(row.vat));
+    cells.push(round2(row.cash), round2(row.closing));
+    if (!isLessor) cells.push(round2(row.depreciation), round2(row.rouClosing));
     rows.push(cells);
   }
 
-  rows.push([]);
-  rows.push([
-    'Total', '', '', '', '',
-    result.summary.totalInterest.toFixed(2),
-    result.summary.totalNetPayments.toFixed(2),
-    result.summary.totalVat.toFixed(2),
-    result.summary.totalCash.toFixed(2),
+  const total = [
+    'Total',
     '',
-    result.summary.totalDepreciation.toFixed(2),
     '',
-  ]);
-
-  rows.push([]);
-  rows.push(['Inputs']);
-  for (const [key, value] of Object.entries(result.input)) {
-    rows.push([key, String(value)]);
-  }
-
-  downloadCSV(`nfrs16-schedule-${result.input.commencementDate}.csv`, rows);
-  toast('Schedule downloaded');
+    '',
+    '',
+    round2(result.summary.totalInterest),
+    round2(result.summary.totalNetPayments),
+  ];
+  if (hasVat) total.push(round2(result.summary.totalVat));
+  total.push(round2(result.summary.totalCash), '');
+  if (!isLessor) total.push(round2(result.summary.totalDepreciation), '');
+  rows.push(total.map((value) => (typeof value === 'number' ? { value, bold: true } : value)));
+  return rows;
 }
 
-function exportJournal() {
-  const result = state.result;
-  if (!result) return;
-  const rows = [['Date', 'Entry', 'Account', 'Debit', 'Credit']];
+function fiscalRows(result) {
+  const isLessor = result.input.perspective === 'lessor';
+  const isBs = result.input.dateSystem === 'BS';
+  const rows = [];
+  const bsDates = (row) => {
+    if (!isBs) return [];
+    const start = adIsoToBs(row.start);
+    const end = adIsoToBs(row.end);
+    return [start ? formatBsDate(start) : '', end ? formatBsDate(end) : ''];
+  };
+  const bsHead = isBs ? ['BS start', 'BS end'] : [];
+
+  if (isLessor) {
+    rows.push(
+      ['Fiscal year', 'Start', 'End', ...bsHead, 'Opening net investment', 'Additions', 'Finance income', 'Receipts applied', 'Closing net investment', 'Cash received', 'Payments'].map(
+        (value) => ({ value, header: true }),
+      ),
+    );
+    for (const row of result.fiscal) {
+      rows.push([
+        row.label,
+        row.start,
+        row.end,
+        ...bsDates(row),
+        round2(row.openingLiability),
+        round2(row.additions),
+        round2(row.interest),
+        round2(row.principal),
+        round2(row.closingLiability),
+        round2(row.cash),
+        row.payments,
+      ]);
+    }
+  } else {
+    rows.push(
+      ['Fiscal year', 'Start', 'End', ...bsHead, 'Opening liability', 'Additions', 'Interest', 'Principal repaid', 'Closing liability', 'Opening ROU', 'ROU additions', 'Depreciation', 'Closing ROU', 'Cash paid', 'Payments'].map(
+        (value) => ({ value, header: true }),
+      ),
+    );
+    for (const row of result.fiscal) {
+      rows.push([
+        row.label,
+        row.start,
+        row.end,
+        ...bsDates(row),
+        round2(row.openingLiability),
+        round2(row.additions),
+        round2(row.interest),
+        round2(row.principal),
+        round2(row.closingLiability),
+        round2(row.openingRou),
+        round2(row.rouAdditions),
+        round2(row.depreciation),
+        round2(row.closingRou),
+        round2(row.cash),
+        row.payments,
+      ]);
+    }
+  }
+  return rows;
+}
+
+function journalRows(result) {
+  const rows = [['Date', 'Entry', 'Account', 'Debit', 'Credit'].map((value) => ({ value, header: true }))];
   for (const entry of result.journal) {
     for (const line of entry.lines) {
       rows.push([
         entry.date,
         entry.label,
         line.account,
-        line.debit ? line.debit.toFixed(2) : '',
-        line.credit ? line.credit.toFixed(2) : '',
+        line.debit ? round2(line.debit) : '',
+        line.credit ? round2(line.credit) : '',
       ]);
     }
   }
-  downloadCSV(`nfrs16-journal-${result.input.commencementDate}.csv`, rows);
+  return rows;
+}
+
+function monthlyRows(result) {
+  const isLessor = result.input.perspective === 'lessor';
+  const header = [
+    'Month start',
+    'Month end',
+    'Opening',
+    isLessor ? 'Finance income' : 'Interest',
+    isLessor ? 'Receipt' : 'Payment',
+    'VAT',
+    isLessor ? 'Closing net investment' : 'Closing liability',
+  ];
+  if (!isLessor) header.push('Depreciation', 'ROU closing', 'Fiscal year');
+  const rows = [header.map((value) => ({ value, header: true }))];
+  for (const row of result.monthly) {
+    const cells = [
+      row.monthStart,
+      row.monthEnd,
+      round2(row.opening),
+      round2(row.interest),
+      round2(row.payment),
+      round2(row.vat),
+      round2(row.closing),
+    ];
+    if (!isLessor) cells.push(round2(row.depreciation), round2(row.rouClosing), row.fiscalLabel);
+    rows.push(cells);
+  }
+  return rows;
+}
+
+function summaryRows(result) {
+  const s = result.summary;
+  const input = result.input;
+  const isLessor = input.perspective === 'lessor';
+  const bs = adIsoToBs(input.commencementDate);
+  const rows = [
+    [{ value: 'Sajilo Lease — NFRS 16 working', header: true }],
+    [],
+    ['Lease', input.leaseName || '—'],
+    ['Perspective', isLessor ? 'Lessor — finance lease' : 'Lessee'],
+    ['Date system', input.dateSystem === 'BS' ? 'Bikram Sambat' : 'AD'],
+    ['Commencement (AD)', input.commencementDate],
+    ['Commencement (BS)', bs ? formatBsDate(bs) : '—'],
+    ['Term (months)', s.termMonths],
+    ['Frequency', s.frequencyLabel],
+    ['Timing', s.timing],
+    ['Payment per period', round2(input.payment)],
+    ['Annual rate (%)', input.annualRate],
+    ['Rate convention', input.rateConvention],
+    ['Periodic rate (%)', Number(s.periodRatePercent.toFixed(4))],
+    [],
+    [{ value: 'Key figures', header: true }],
+  ];
+
+  if (isLessor) {
+    rows.push(
+      ['Net investment at commencement', round2(s.netInvestmentInitial)],
+      ['Net investment before day-one receipts', round2(s.netInvestmentGross)],
+      ['Gross investment', round2(s.grossInvestment)],
+      ['Unearned finance income', round2(s.unearnedFinanceIncome)],
+      ['Finance income over the term', round2(s.totalFinanceIncome)],
+      ['Unguaranteed residual value', round2(s.unguaranteedResidual)],
+      ['Carrying amount of the asset', round2(s.assetCarryingAmount)],
+      ['Profit (loss) on sale', round2(s.profitOnSale)],
+      ['Total receipts (net of VAT)', round2(s.totalReceipts)],
+      ['Total cash received', round2(s.totalCash)],
+    );
+  } else {
+    rows.push(
+      ['Lease liability at commencement', round2(s.liabilityInitial)],
+      ['Liability before day-one payment', round2(s.liabilityGross)],
+      ['Right-of-use asset', round2(s.rouAsset)],
+      ['Finance cost over the term', round2(s.totalInterest)],
+      ['Total lease payments (net of VAT)', round2(s.totalNetPayments)],
+      ['Total cash paid', round2(s.totalCash)],
+      ['Depreciation over the term', round2(s.totalDepreciation)],
+      ['Monthly depreciation', round2(s.monthlyDepreciation)],
+      ['Depreciation period (months)', s.depreciationMonths],
+    );
+  }
+
+  const passed = result.checks.filter((check) => check.pass).length;
+  rows.push([], [{ value: 'Integrity checks', header: true }]);
+  for (const check of result.checks) rows.push([check.label, check.pass ? 'Pass' : 'Fail']);
+  rows.push(['Checks passed', `${passed} of ${result.checks.length}`]);
+  return rows;
+}
+
+function portfolioRows() {
+  const rows = [
+    ['Lease', 'Perspective', 'Date system', 'Commencement', 'Term (months)', 'Liability / net investment', 'ROU / gross investment', 'First full-year charge'].map(
+      (value) => ({ value, header: true }),
+    ),
+  ];
+  for (const entry of state.portfolio) {
+    const result = portfolioResult(entry);
+    if (!result.ok) continue;
+    const s = result.summary;
+    rows.push([
+      entry.name,
+      s.perspective === 'lessor' ? 'Lessor' : 'Lessee',
+      result.input.dateSystem,
+      result.input.commencementDate,
+      s.termMonths,
+      round2(portfolioExposure(s)),
+      round2(portfolioAsset(s)),
+      round2(portfolioCharge(result)),
+    ]);
+  }
+  return rows;
+}
+
+function exportWorkbook(only) {
+  const result = state.result;
+  if (!result) return;
+  const wanted = only ? new Set(only) : null;
+  const sheets = [];
+  const add = (key, sheet) => {
+    if (!wanted || wanted.has(key)) sheets.push(sheet);
+  };
+
+  add('summary', { name: 'Summary', rows: summaryRows(result) });
+  add('schedule', { name: 'Schedule', rows: scheduleRows(result) });
+  add('fiscal', { name: 'Fiscal years', rows: fiscalRows(result) });
+  add('monthly', { name: 'Monthly', rows: monthlyRows(result) });
+  add('journal', { name: 'Journal', rows: journalRows(result) });
+  if ((!wanted || wanted.has('portfolio')) && state.portfolio.length) {
+    add('portfolio', { name: 'Portfolio', rows: portfolioRows() });
+  }
+
+  downloadXlsx(`sajilo-lease-${result.input.commencementDate}.xlsx`, sheets);
+  toast('Excel workbook downloaded');
+}
+
+function exportSchedule() {
+  const result = state.result;
+  if (!result) return;
+  downloadCSV(`nfrs16-schedule-${result.input.commencementDate}.csv`, scheduleRows(result));
+  toast('Schedule downloaded');
+}
+
+function exportJournal() {
+  const result = state.result;
+  if (!result) return;
+  downloadCSV(`nfrs16-journal-${result.input.commencementDate}.csv`, journalRows(result));
   toast('Journal entries downloaded');
 }
 
 function exportFiscal() {
   const result = state.result;
   if (!result) return;
-  const rows = [
-    ['Fiscal year', 'Start year', 'End year', 'Interest', 'Depreciation', 'P&L charge', 'Principal repaid', 'VAT', 'Cash paid', 'Closing liability', 'Closing ROU', 'Payments'],
-  ];
-  for (const row of result.fiscal) {
-    rows.push([
-      row.label,
-      row.startYear,
-      row.endYear,
-      row.interest.toFixed(2),
-      row.depreciation.toFixed(2),
-      row.pnl.toFixed(2),
-      row.netPayments.toFixed(2),
-      row.vat.toFixed(2),
-      row.cash.toFixed(2),
-      row.closingLiability.toFixed(2),
-      row.closingRou.toFixed(2),
-      row.payments,
-    ]);
-  }
-  downloadCSV(`nfrs16-fiscal-${result.input.commencementDate}.csv`, rows);
+  downloadCSV(`nfrs16-fiscal-${result.input.commencementDate}.csv`, fiscalRows(result));
   toast('Fiscal-year report downloaded');
+}
+
+function exportMonthly() {
+  const result = state.result;
+  if (!result) return;
+  downloadCSV(`nfrs16-monthly-${result.input.commencementDate}.csv`, monthlyRows(result));
+  toast('Monthly roll-forward downloaded');
+}
+
+function exportPortfolio() {
+  if (!state.portfolio.length) {
+    toast('Add a lease to the portfolio first');
+    return;
+  }
+  downloadCSV('sajilo-lease-portfolio.csv', portfolioRows());
+  toast('Portfolio downloaded');
 }
 
 /* ================================================================== *
@@ -1170,6 +2150,16 @@ function encodeState(input) {
     binary += String.fromCharCode(byte);
   });
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** Date shown in BS when the report is set to Bikram Sambat, AD otherwise. */
+function dateLabel(iso, system = state.input.dateSystem) {
+  if (!iso) return '—';
+  if (system === 'BS') {
+    const bs = adIsoToBs(iso);
+    if (bs) return formatBsDate(bs);
+  }
+  return shortDate(iso);
 }
 
 function numCell(text, cls = '') {

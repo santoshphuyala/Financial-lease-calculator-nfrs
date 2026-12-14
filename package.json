@@ -3,12 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "NFRS 16 lease calculator for lease liability, right-of-use asset, amortisation and journals (Nepal).",
+  "description": "NFRS 16 lease calculator for lease liability, ROU asset, Bikram Sambat fiscal years, lessor accounting and Excel export (Nepal).",
   "keywords": [
     "nfrs-16",
     "ifrs-16",
     "lease",
     "accounting",
+    "bikram-sambat",
+    "lessor",
     "nepal"
   ],
   "scripts": {

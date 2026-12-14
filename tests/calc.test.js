@@ -176,12 +176,10 @@ test('ownership transfer depreciates the ROU asset over the useful life', () => 
   });
   close(result.summary.depreciationMonths, 60, 0);
   assert.ok(result.summary.rouAtTermEnd > 0, 'ROU remains after the lease term');
-  close(
-    result.summary.totalDepreciation + result.summary.rouAtTermEnd,
-    result.summary.rouAsset,
-    0.05,
-    'ROU roll-forward',
-  );
+  close(result.summary.totalDepreciation, result.summary.rouAsset, 0.05, 'ROU fully depreciated');
+  close(result.rows.at(-1).rouClosing, 0, 0.01, 'last row closes the ROU asset');
+  assert.equal(result.rows.at(-1).kind, 'depreciation-end');
+  assert.equal(result.rows.at(-1).date, '2031-01-01', 'tail row at the end of useful life');
 });
 
 test('short-term leases are flagged for the recognition exemption', () => {
@@ -419,4 +417,298 @@ test('interest never goes negative and the balance never goes below zero', () =>
     assert.ok(row.closing >= -0.01, `closing ${row.closing} at ${row.date}`);
     assert.ok(row.rouClosing >= -0.01);
   }
+});
+
+/* ------------------------------------------------------------------ *
+ * Bikram Sambat fiscal reporting
+ * ------------------------------------------------------------------ */
+
+test('BS fiscal years group a lease that starts on 1 Shrawan', () => {
+  const result = computeLease({
+    ...base,
+    commencementDate: '2025-07-17',
+    termMonths: 24,
+    frequency: 1,
+    timing: 'advance',
+    payment: 100000,
+    annualRate: 10,
+    escalationMode: 'none',
+    dateSystem: 'BS',
+  });
+
+  assert.deepEqual(result.fiscal.map((f) => f.label), ['FY 2082/83', 'FY 2083/84']);
+  assert.deepEqual(result.fiscal.map((f) => f.shortLabel), ['2082/83', '2083/84']);
+  assert.equal(result.fiscal[0].system, 'BS');
+  assert.equal(result.fiscal[0].start, '2025-07-17');
+  assert.equal(result.fiscal[0].end, '2026-07-16');
+  assert.equal(result.fiscal[1].end, '2027-07-16');
+  assert.deepEqual(result.fiscal.map((f) => f.months), [12, 12]);
+
+  // Positions chain from year to year and the liability is fully settled.
+  close(result.fiscal[0].openingLiability, 0, 0.01, 'opening liability');
+  close(result.fiscal[0].additions, result.summary.liabilityInitial, 0.01, 'additions');
+  close(result.fiscal[1].openingLiability, result.fiscal[0].closingLiability, 0.01, 'chained opening');
+  close(result.fiscal[1].closingLiability, 0, 0.01, 'closing liability');
+  close(result.fiscal[0].closingRou, result.fiscal[1].openingRou, 0.01, 'chained ROU');
+  close(result.fiscal[1].closingRou, 0, 0.01, 'closing ROU');
+
+  close(
+    round2(result.fiscal.reduce((s, f) => s + f.interest, 0)),
+    result.summary.totalInterest,
+    0.02,
+    'fiscal interest'
+  );
+  close(
+    round2(result.fiscal.reduce((s, f) => s + f.principal, 0)),
+    round2(result.summary.totalNetPayments - result.summary.commencementPayments),
+    0.02,
+    'principal repaid'
+  );
+  close(
+    round2(result.fiscal.reduce((s, f) => s + f.cash, 0)),
+    result.summary.totalCash,
+    0.02,
+    'cash'
+  );
+});
+
+test('BS fiscal years roll-forward even when the lease starts mid-year', () => {
+  const result = computeLease({
+    ...base,
+    commencementDate: '2026-03-15',
+    termMonths: 30,
+    frequency: 1,
+    timing: 'arrears',
+    payment: 18750,
+    annualRate: 11.5,
+    escalationMode: 'none',
+    dateSystem: 'BS',
+  });
+
+  assert.ok(result.fiscal.length >= 4);
+  const total = round2(result.fiscal.reduce((s, f) => s + f.interest, 0));
+  close(total, result.summary.totalInterest, 0.02, 'fiscal interest');
+
+  let expectedOpening = 0;
+  for (const bucket of result.fiscal) {
+    close(bucket.openingLiability, expectedOpening, 0.01, `${bucket.label} opening`);
+    close(
+      bucket.closingLiability,
+      round2(bucket.openingLiability + bucket.additions + bucket.interest - bucket.principal),
+      0.01,
+      `${bucket.label} closing`
+    );
+    expectedOpening = bucket.closingLiability;
+  }
+  close(result.fiscal.at(-1).closingLiability, 0, 0.01, 'fully settled');
+
+  // The first fiscal year starts on 1 Shrawan, before the lease begins.
+  const labels = result.fiscal.map((f) => f.label);
+  assert.ok(labels.includes('FY 2082/83'));
+  const first = result.fiscal.find((f) => f.label === 'FY 2082/83');
+  assert.equal(first.start, '2025-07-17');
+  assert.ok(first.months < 12);
+});
+
+test('AD fiscal labels stay in AD when BS mode is off', () => {
+  const ad = computeLease({ ...base, commencementDate: '2025-07-17', dateSystem: 'AD' });
+  const bs = computeLease({ ...base, commencementDate: '2025-07-17', dateSystem: 'BS' });
+  assert.match(ad.fiscal[0].label, /^FY \d{4}\/\d{2}$/);
+  assert.equal(ad.fiscal[0].start, '2025-07-17');
+  assert.equal(bs.fiscal[0].label, 'FY 2082/83');
+  close(ad.summary.totalInterest, bs.summary.totalInterest, 0.01, 'same economics');
+});
+
+/* ------------------------------------------------------------------ *
+ * Lessor / finance-lease perspective
+ * ------------------------------------------------------------------ */
+
+const lessorBase = {
+  commencementDate: '2026-01-01',
+  termMonths: 60,
+  frequency: 12,
+  timing: 'arrears',
+  payment: 10000,
+  annualRate: 5,
+  escalationMode: 'none',
+  vatRate: 0,
+  unguaranteedResidual: 5000,
+  perspective: 'lessor',
+};
+
+test('lessor net investment is the PV of receipts plus the unguaranteed residual', () => {
+  const result = computeLease({ ...lessorBase, assetCarryingAmount: 0 });
+  const s = result.summary;
+
+  close(s.liabilityGross, 47212.4, 0.01, 'net investment in the schedule');
+  close(s.netInvestmentGross, 47212.4, 0.01, 'net investment');
+  close(s.grossInvestment, 55000, 0.01, 'gross investment');
+  close(s.unearnedFinanceIncome, 7787.6, 0.01, 'unearned finance income');
+  close(s.closingNetInvestment, 5000, 0.01, 'closing net investment = residual');
+  close(s.totalFinanceIncome, 7787.6, 0.01, 'total finance income');
+  close(s.totalDepreciation, 0, 0.01, 'no depreciation for the lessor');
+  close(s.rouAsset, 0, 0.01, 'no ROU asset for the lessor');
+  close(s.profitOnSale, 0, 0.01, 'no profit when cost equals net investment');
+  close(s.assetCarryingAmount, 47212.4, 0.01, 'defaults to net investment');
+
+  // The fiscal schedule closes at the unguaranteed residual.
+  close(result.fiscal.at(-1).closingLiability, 5000, 0.01, 'final net investment');
+  close(
+    round2(result.fiscal.reduce((x, f) => x + f.interest, 0)),
+    s.totalFinanceIncome,
+    0.02,
+    'finance income by year'
+  );
+  assert.ok(result.fiscal.every((f) => f.isLessor));
+});
+
+test('lessor recognises profit on sale when the carrying amount is lower', () => {
+  const result = computeLease({ ...lessorBase, assetCarryingAmount: 40000 });
+  close(result.summary.profitOnSale, 7212.4, 0.01, 'profit on sale');
+
+  const dayOne = result.journal[0];
+  close(dayOne.debitTotal, dayOne.creditTotal, 0.01, 'day-one balances');
+  const assetLine = dayOne.lines.find((l) => l.account === 'Leased asset derecognised');
+  assert.ok(assetLine, dayOne.lines.map((l) => l.account).join(' | '));
+  close(assetLine.credit, 40000, 0.01, 'asset derecognised at carrying amount');
+  assert.ok(dayOne.lines.some((l) => l.account === 'Profit on sale of leased asset'));
+});
+
+test('lessor journals balance with VAT and a commencement receipt', () => {
+  const result = computeLease({
+    ...lessorBase,
+    timing: 'advance',
+    vatRate: 13,
+    vatInclusive: true,
+    assetCarryingAmount: 30000,
+    unguaranteedResidual: 2500,
+  });
+  assert.ok(result.journal.length > 5);
+  for (const entry of result.journal) {
+    close(entry.debitTotal, entry.creditTotal, 0.01, entry.label);
+  }
+  const cashIn = round2(result.journal.reduce(
+    (s, e) => s + e.lines.filter((l) => l.account.startsWith('Cash')).reduce((x, l) => x + l.debit, 0),
+    0
+  ));
+  assert.ok(result.summary.totalVat > 0, 'VAT is split out of the inclusive receipt');
+  close(cashIn, result.summary.totalCash, 0.01, 'cash collected');
+  assert.ok(result.checks.every((c) => c.pass), JSON.stringify(result.checks));
+  close(result.fiscal.at(-1).closingLiability, 2500, 0.01, 'residual remains');
+});
+
+test('every fiscal year forms a complete roll-forward in both calendars', () => {
+  const scenarios = [
+    { dateSystem: 'AD', perspective: 'lessee', timing: 'advance' },
+    { dateSystem: 'BS', perspective: 'lessee', timing: 'arrears' },
+    { dateSystem: 'AD', perspective: 'lessor', timing: 'advance' },
+    { dateSystem: 'BS', perspective: 'lessor', timing: 'arrears' },
+  ];
+
+  for (const scenario of scenarios) {
+    const result = computeLease({
+      commencementDate: '2025-09-11',
+      termMonths: 42,
+      frequency: 3,
+      payment: 87500,
+      annualRate: 10.75,
+      escalationMode: 'percent',
+      escalationValue: 4,
+      vatRate: 13,
+      vatInclusive: true,
+      unguaranteedResidual: scenario.perspective === 'lessor' ? 150000 : 0,
+      assetCarryingAmount: scenario.perspective === 'lessor' ? 2500000 : 0,
+      ...scenario,
+    });
+
+    const label = `${scenario.perspective}/${scenario.dateSystem}/${scenario.timing}`;
+    let opening = 0;
+    let additions = 0;
+    for (const bucket of result.fiscal) {
+      close(bucket.openingLiability, opening, 0.02, `${label} ${bucket.label} opening`);
+      close(
+        bucket.closingLiability,
+        round2(bucket.openingLiability + bucket.additions + bucket.interest - bucket.principal),
+        0.02,
+        `${label} ${bucket.label} closing`,
+      );
+      if (bucket.additions > 0) additions += 1;
+      opening = bucket.closingLiability;
+    }
+
+    assert.equal(additions, 1, `${label}: the initial measurement appears once`);
+    const expectedClose = scenario.perspective === 'lessor' ? 150000 : 0;
+    close(result.fiscal.at(-1).closingLiability, expectedClose, 0.02, `${label} final balance`);
+    close(
+      round2(result.fiscal.reduce((sum, f) => sum + f.interest, 0)),
+      result.summary.totalInterest,
+      0.05,
+      `${label} interest total`,
+    );
+    close(
+      round2(result.fiscal.reduce((sum, f) => sum + f.additions, 0)),
+      result.summary.liabilityInitial,
+      0.02,
+      `${label} additions total`,
+    );
+  }
+});
+
+test('journals post each cash flow exactly once', () => {
+  const lessee = computeLease({
+    ...base,
+    commencementDate: '2026-01-15',
+    termMonths: 36,
+    frequency: 3,
+    timing: 'advance',
+    payment: 180000,
+    vatInclusive: true,
+    vatRate: 13,
+    annualRate: 9.5,
+    escalationMode: 'percent',
+    escalationValue: 5,
+    initialDirectCosts: 50000,
+    prepaid: 25000,
+    incentives: 15000,
+    restoration: 100000,
+    residualGuarantee: 200000,
+    purchaseOption: 50000,
+    purchaseCertain: true,
+    usefulLifeMonths: 60,
+  });
+
+  for (const entry of lessee.journal) {
+    close(entry.debitTotal, entry.creditTotal, 0.01, entry.label);
+  }
+  const paid = round2(lessee.journal.reduce(
+    (sum, entry) =>
+      sum + entry.lines.filter((l) => l.account === 'Cash / bank').reduce((x, l) => x + l.credit, 0),
+    0,
+  ));
+  close(
+    paid,
+    round2(lessee.summary.totalCash + lessee.input.prepaid + lessee.input.initialDirectCosts),
+    0.02,
+    'cash paid once',
+  );
+  const received = round2(lessee.journal.reduce(
+    (sum, entry) =>
+      sum + entry.lines.filter((l) => l.account.startsWith('Cash')).reduce((x, l) => x + l.debit, 0),
+    0,
+  ));
+  close(received, lessee.input.incentives, 0.01, 'incentive received once');
+
+  const lessor = computeLease({
+    ...lessorBase,
+    timing: 'advance',
+    vatInclusive: true,
+    assetCarryingAmount: 30000,
+    unguaranteedResidual: 2500,
+  });
+  const collected = round2(lessor.journal.reduce(
+    (sum, entry) =>
+      sum + entry.lines.filter((l) => l.account.startsWith('Cash')).reduce((x, l) => x + l.debit, 0),
+    0,
+  ));
+  close(collected, lessor.summary.totalCash, 0.01, 'cash collected once');
 });
