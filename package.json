@@ -1,6 +1,6 @@
 {
   "name": "sajilo-lease",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "NFRS 16 lease calculator for lease liability, ROU asset, Bikram Sambat fiscal years, lessor accounting and Excel export (Nepal).",

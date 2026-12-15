@@ -5,11 +5,19 @@ import {
   computeLease,
   periodicRate,
   addMonths,
+  addBsMonths,
+  bsMonthEnd,
+  dayDiff,
+  monthsBetween,
   parseISO,
+  toISO,
   fiscalYearOf,
   normalizeInput,
   round2,
 } from '../src/calc.js';
+import { adToBs, bsToAd, daysInBsMonth } from '../src/bs.js';
+
+const bsToAdLocal = (bs) => bsToAd(bs);
 
 const close = (actual, expected, tolerance = 0.02, message = '') => {
   assert.ok(
@@ -23,6 +31,7 @@ const base = {
   termMonths: 60,
   frequency: 12,
   timing: 'arrears',
+  paymentBasis: 'period',
   payment: 10000,
   escalationMode: 'none',
   annualRate: 5,
@@ -324,8 +333,10 @@ test('normalisation rejects hostile input', () => {
   assert.equal(input.frequency, 1);
   assert.equal(input.annualRate, 100);
   assert.equal(input.vatRate, 0);
-  assert.equal(input.timing, 'advance');
+  assert.equal(input.paymentBasis, 'bsMonthEnd');
+  assert.equal(input.timing, 'arrears');
   assert.equal(input.payment, 1250.5);
+  assert.equal(normalizeInput({ paymentBasis: 'period', timing: 'advance' }).timing, 'advance');
 });
 
 test('annual payments straddling 1 Shrawan are split across fiscal years', () => {
@@ -528,6 +539,7 @@ const lessorBase = {
   termMonths: 60,
   frequency: 12,
   timing: 'arrears',
+  paymentBasis: 'period',
   payment: 10000,
   annualRate: 5,
   escalationMode: 'none',
@@ -751,4 +763,143 @@ test('custom fiscal-year starts clamp to the month and still chain', () => {
     opening = bucket.closingLiability;
   }
   close(feb.fiscal.at(-1).closingLiability, 0, 0.01, 'settles');
+});
+
+test('BS month-end billing prorates the first payment and closes on the term end', () => {
+  const result = computeLease({
+    ...base,
+    commencementDate: '2026-12-01',
+    termMonths: 24,
+    frequency: 1,
+    timing: 'arrears',
+    paymentBasis: 'bsMonthEnd',
+    prorateFirst: true,
+    payment: 29000,
+    annualRate: 9,
+    escalationMode: 'none',
+    dateSystem: 'BS',
+  });
+
+  const s = result.summary;
+  assert.equal(s.paymentBasis, 'bsMonthEnd');
+  assert.equal(s.timing, 'arrears');
+  assert.equal(s.firstPayment.date, '2026-12-15');
+  assert.equal(s.firstPayment.days, 15);
+  assert.equal(s.firstPayment.monthDays, 29);
+  assert.equal(s.firstPayment.prorated, true);
+  close(s.firstPayment.gross, round2((29000 * 15) / 29), 0.01, 'prorated first payment');
+
+  const dates = result.rows.slice(1).map((row) => row.date);
+  // Every date except the closing part-month is the last day of a BS month.
+  for (const date of dates.slice(0, -1)) {
+    assert.equal(toISO(bsMonthEnd(parseISO(date))), date, `${date} is a BS month end`);
+  }
+  // The closing part-month lands exactly on the lease term end.
+  assert.equal(dates.at(-1), '2028-12-01');
+  assert.equal(s.lastPayment.date, '2028-12-01');
+  assert.equal(s.lastPayment.prorated, true);
+  assert.equal(s.numberOfPayments, 25);
+
+  // Periods tile the term without gaps or overlaps.
+  let cursor = '2026-12-01';
+  for (const row of result.rows.slice(1)) {
+    assert.equal(row.periodStart, cursor);
+    cursor = row.date;
+  }
+  assert.equal(cursor, '2028-12-01');
+  assert.equal(
+    result.rows
+      .slice(1)
+      .reduce((sum, row) => sum + dayDiff(parseISO(row.periodStart), parseISO(row.date)), 0),
+    dayDiff(parseISO('2026-12-01'), parseISO('2028-12-01')),
+  );
+
+  // Every payment is at most one full instalment and the total is within one
+  // instalment of the term's rent (the part-months use 29- and 30-day lengths).
+  for (const row of result.rows.slice(1)) assert.ok(row.payment <= 29000 + 0.01);
+  const total = result.rows.reduce((sum, row) => sum + row.payment, 0);
+  close(total, 29000 * 24, 29000, 'payments cover the term');
+  close(result.rows.at(-1).closing, 0, 0.05, 'settles');
+  close(
+    result.monthly.reduce((sum, row) => sum + row.interest, 0),
+    s.totalInterest,
+    0.05,
+    'monthly interest reconciles',
+  );
+  close(
+    result.fiscal.reduce((sum, bucket) => sum + bucket.interest, 0),
+    s.totalInterest,
+    0.05,
+    'fiscal interest reconciles',
+  );
+  for (const entry of result.journal) {
+    close(entry.debitTotal, entry.creditTotal, 0.011, `entry ${entry.id} balances`);
+  }
+});
+
+test('BS month-end billing without proration charges full months only', () => {
+  const result = computeLease({
+    ...base,
+    commencementDate: '2026-12-01',
+    termMonths: 24,
+    frequency: 1,
+    timing: 'arrears',
+    paymentBasis: 'bsMonthEnd',
+    prorateFirst: false,
+    payment: 29000,
+    annualRate: 9,
+    escalationMode: 'none',
+    dateSystem: 'BS',
+  });
+
+  assert.equal(result.summary.firstPayment.gross, 29000);
+  assert.equal(result.summary.firstPayment.prorated, false);
+  assert.equal(result.summary.numberOfPayments, 24);
+  close(result.summary.totalNetPayments, 29000 * 24, 0.01, '24 full payments');
+  close(result.rows.at(-1).closing, 0, 0.05, 'settles');
+
+  // The last date is the 24th BS month end, still inside the term.
+  const startBs = adToBs(parseISO('2026-12-01'));
+  const bs = addBsMonths(startBs, 23);
+  const expected = toISO(bsToAdLocal({ ...bs, d: daysInBsMonth(bs.y, bs.m) }));
+  assert.equal(result.summary.lastPayment.date, expected);
+  assert.ok(result.summary.lastPayment.date < '2028-12-01');
+  // The schedule still shows a closing row at the term end.
+  assert.equal(result.rows.at(-1).date, '2028-12-01');
+});
+
+test('month-end billing forces arrears timing', () => {
+  const result = computeLease({ ...base, paymentBasis: 'bsMonthEnd', timing: 'advance' });
+  assert.equal(result.input.timing, 'arrears');
+  assert.equal(result.input.paymentBasis, 'bsMonthEnd');
+});
+
+test('same-day grid keeps the period dates anchored on the commencement day', () => {
+  const result = computeLease({
+    ...base,
+    commencementDate: '2026-01-15',
+    termMonths: 12,
+    frequency: 3,
+    timing: 'advance',
+    paymentBasis: 'period',
+    payment: 10000,
+    annualRate: 8,
+    escalationMode: 'none',
+  });
+  // The first instalment is at commencement (row 0); the rest sit on the grid.
+  assert.deepEqual(
+    result.rows.filter((row) => row.kind === 'payment').map((row) => row.date),
+    ['2026-04-15', '2026-07-15', '2026-10-15'],
+  );
+  assert.equal(result.rows[0].payment, 10000);
+  assert.equal(result.summary.numberOfPayments, 4);
+  close(result.rows.at(-1).closing, 0, 0.05, 'settles');
+});
+
+test('monthsBetween walks the calendar without drifting', () => {
+  const start = parseISO('2026-02-15');
+  assert.equal(monthsBetween(start, parseISO('2026-03-15')), 1);
+  assert.equal(monthsBetween(start, parseISO('2026-04-15')), 2);
+  close(monthsBetween(start, parseISO('2026-05-14')), 2 + 29 / 30, 0.0001);
+  assert.equal(monthsBetween(start, start), 0);
 });

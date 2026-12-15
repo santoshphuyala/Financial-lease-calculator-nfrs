@@ -250,6 +250,10 @@ button {
   border-radius: 9px;
   background: #f1eee8;
 }
+.segmented > button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .segmented > button {
   flex: 1;
   min-height: 30px;

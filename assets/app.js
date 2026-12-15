@@ -40,6 +40,8 @@ const FIELD_KEYS = [
   'commencementDate',
   'termMonths',
   'frequency',
+  'paymentBasis',
+  'prorateFirst',
   'payment',
   'escalationMode',
   'escalationValue',
@@ -76,7 +78,9 @@ const PRESETS = {
   office: {
     termMonths: 60,
     frequency: 1,
-    timing: 'advance',
+    timing: 'arrears',
+    paymentBasis: 'bsMonthEnd',
+    prorateFirst: true,
     payment: 250000,
     escalationMode: 'percent',
     escalationValue: 5,
@@ -95,7 +99,9 @@ const PRESETS = {
   vehicle: {
     termMonths: 48,
     frequency: 1,
-    timing: 'advance',
+    timing: 'arrears',
+    paymentBasis: 'bsMonthEnd',
+    prorateFirst: true,
     payment: 95000,
     escalationMode: 'none',
     escalationValue: 0,
@@ -115,6 +121,8 @@ const PRESETS = {
     termMonths: 36,
     frequency: 3,
     timing: 'arrears',
+    paymentBasis: 'bsMonthEnd',
+    prorateFirst: true,
     payment: 180000,
     escalationMode: 'none',
     escalationValue: 0,
@@ -134,7 +142,9 @@ const PRESETS = {
   short: {
     termMonths: 12,
     frequency: 1,
-    timing: 'advance',
+    timing: 'arrears',
+    paymentBasis: 'bsMonthEnd',
+    prorateFirst: true,
     payment: 45000,
     escalationMode: 'none',
     escalationValue: 0,
@@ -232,7 +242,10 @@ function readForm() {
       : Number(byId('guaranteedResidual').value);
   }
 
-  input.timing = $('[data-timing].is-active')?.dataset.timing || 'advance';
+  input.timing =
+    input.paymentBasis === 'bsMonthEnd'
+      ? 'arrears'
+      : $('[data-timing].is-active')?.dataset.timing || 'advance';
   input.perspective = state.input.perspective === 'lessor' ? 'lessor' : 'lessee';
   input.dateSystem = state.input.dateSystem === 'BS' ? 'BS' : 'AD';
   input.formatLocale = state.input.formatLocale;
@@ -374,14 +387,44 @@ function updateVisibility() {
     node.textContent = symbol;
   });
 
-  byId('timingHelp').textContent =
-    input.timing === 'advance'
+  const monthEnd = input.paymentBasis === 'bsMonthEnd';
+  $$('[data-timing]').forEach((button) => {
+    button.disabled = monthEnd;
+    button.setAttribute('aria-disabled', String(monthEnd));
+  });
+  byId('prorateWrap').hidden = !monthEnd;
+  if (monthEnd) {
+    $$('[data-timing]').forEach((button) => {
+      const active = button.dataset.timing === 'arrears';
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  byId('timingHelp').textContent = monthEnd
+    ? 'Month-end billing: every payment falls at the end of a BS month, so timing is arrears.'
+    : input.timing === 'advance'
       ? isLessor
         ? 'Receipts at the start of each period. The first receipt is collected at commencement.'
         : 'Paid at the start of each period. The first payment is made at commencement.'
       : isLessor
         ? 'Receipts at the end of each period.'
         : 'Paid at the end of each period.';
+
+  const basisHelp = byId('paymentBasisHelp');
+  if (basisHelp) {
+    basisHelp.textContent = monthEnd
+      ? 'Due on the last day of each Bikram Sambat month (29–32 days) — the Nepali convention.'
+      : 'Due on the same day each period, counted from the commencement date (actual month lengths).';
+  }
+  const prorateHelp = byId('prorateHelp');
+  if (prorateHelp) {
+    prorateHelp.textContent = monthEnd
+      ? input.prorateFirst
+        ? 'A lease that starts mid-month pays only for the days up to the first month end; the final part-month is prorated the same way.'
+        : 'The first payment is charged in full at the first month end; no final part-month is added.'
+      : '';
+  }
 
   const annual = Number(input.annualRate) || 0;
   const freq = Number(input.frequency) || 1;
@@ -439,8 +482,10 @@ function renderAll() {
     currency: state.input.currency,
   });
 
+  updateVisibility();
   renderPrintMeta(result);
   renderKpis(result);
+  renderPaymentTerms(result);
   renderOverview(result);
   renderSchedule(result);
   renderJournal(result);
@@ -448,6 +493,25 @@ function renderAll() {
   renderMonthly(result);
   renderPortfolio();
   renderCharts(result);
+}
+
+function renderPaymentTerms(result) {
+  const s = result.summary;
+  const el = byId('prorateHelp');
+  if (!el) return;
+  if (s.paymentBasis !== 'bsMonthEnd' || !s.firstPayment) {
+    el.textContent = '';
+    return;
+  }
+  const first = s.firstPayment;
+  const bs = adIsoToBs(first.date);
+  const dateText =
+    result.input.dateSystem === 'BS' && bs ? formatBsDate(bs) : shortDate(first.date);
+  const money = fmt.money2(first.gross);
+  el.textContent = first.prorated
+    ? `First payment ${money} on ${dateText} — ${first.days} of ${first.monthDays} days. ` +
+      `${s.numberOfPayments} payments in all, with the closing part-month prorated too.`
+    : `First payment ${money} on ${dateText} — a full month. ${s.numberOfPayments} payments in all.`;
 }
 
 function renderPrintMeta(result) {
@@ -461,6 +525,7 @@ function renderPrintMeta(result) {
     `Commencement ${shortDate(input.commencementDate)}${bs && input.dateSystem === 'BS' ? ` (${formatBsDate(bs)})` : ''}`,
     `Term ${s.termMonths} months`,
     `${s.frequencyLabel} in ${s.timing}`,
+    s.paymentBasis === 'bsMonthEnd' ? 'Payments on BS month ends' : 'Payments on the period grid',
     `${input.perspective === 'lessor' ? 'Receipt' : 'Payment'} ${fmt.money2(input.payment)}`,
     `${input.perspective === 'lessor' ? 'Rate' : 'IBR'} ${fmt.percent(input.annualRate)} p.a. (${input.rateConvention})`,
     `Currency ${input.currency}`,
@@ -846,7 +911,9 @@ function renderSchedule(result) {
     for (const row of result.rows) {
       const cells = [
         `<td class="muted">${row.kind === 'commencement' ? 'Day 1' : row.index}</td>`,
-        `<td>${dateLabel(row.date)}</td>`,
+        `<td>${dateLabel(row.date)}${
+          row.notes.includes('Part month') ? '<span class="sub">Part month</span>' : ''
+        }</td>`,
         numCell(fmt.money2(row.opening)),
         numCell(fmt.money2(row.interest)),
         numCell(row.payment ? fmt.money2(row.payment) : '—', row.payment ? '' : 'muted'),
@@ -931,7 +998,7 @@ function renderSchedule(result) {
   setText(
     'scheduleCaption',
     `${result.summary.frequencyLabel} ${isLessor ? 'receipts' : 'payments'} in ${result.summary.timing} · ` +
-      `${result.summary.numberOfPayments} periods · ` +
+      `${result.summary.numberOfPayments} ${isLessor ? 'receipts' : 'payments'} · ` +
       `${fmt.percent(result.summary.periodRatePercent, 3)} per period · ` +
       `${fmt.percent(result.summary.annualRate)} p.a.`,
   );
@@ -940,13 +1007,17 @@ function renderSchedule(result) {
     'scheduleNote',
     'Each row covers the period since the previous row: interest and depreciation accrue over ' +
       'that period, and the payment shown is the one made on the row date. ' +
-      (result.summary.timing === 'advance'
-        ? `Payments in advance are made at the start of each period, so the Day 1 row shows the ${
-            isLessor ? 'net investment' : 'liability'
-          } before the commencement ${isLessor ? 'receipt' : 'payment'} and its closing balance is the ${
-            isLessor ? 'initial net investment' : 'liability measured under NFRS 16'
+      (result.summary.paymentBasis === 'bsMonthEnd'
+        ? `Payments fall on the last day of each BS month, so the first and last rows can cover a part-month${
+            result.summary.prorateFirst ? ' and those payments are prorated by days' : ''
           }.`
-        : 'Payments in arrears are made at the end of each period.') +
+        : result.summary.timing === 'advance'
+          ? `Payments in advance are made at the start of each period, so the Day 1 row shows the ${
+              isLessor ? 'net investment' : 'liability'
+            } before the commencement ${isLessor ? 'receipt' : 'payment'} and its closing balance is the ${
+              isLessor ? 'initial net investment' : 'liability measured under NFRS 16'
+            }.`
+          : 'Payments in arrears are made at the end of each period.') +
       ' Rows are rounded to two decimals for display; the totals are computed on unrounded ' +
       'amounts, so a column may differ from its total by a few paisa.',
   );
@@ -1243,11 +1314,13 @@ function renderFiscal(result) {
       'Cash flows sit in the year of ' +
       'payment, and additions are shown in the year the lease is recognised. Opening balances carry ' +
       'forward from one year to the next, so the columns form a complete roll-forward. ' +
-      (isLessor
-        ? 'Receipts collected at commencement appear in cash received but not in receipts applied, ' +
-          'because the net investment is recognised after that receipt. '
-        : 'A payment made at commencement appears in cash paid but not in principal repaid, because ' +
-          'the liability is measured after that payment. ') +
+      (result.summary.commencementPayments > 0
+        ? isLessor
+          ? 'Receipts collected at commencement appear in cash received but not in receipts applied, ' +
+            'because the net investment is recognised after that receipt. '
+          : 'A payment made at commencement appears in cash paid but not in principal repaid, ' +
+            'because the liability is measured after that payment. '
+        : '') +
       `Amounts in ${result.input.currency}, rounded for display.`,
   );
 
@@ -1439,10 +1512,14 @@ function addToPortfolio() {
     input.termMonths,
     input.frequency,
     input.timing,
+    input.paymentBasis,
+    input.prorateFirst,
     input.payment,
     input.annualRate,
     input.escalationMode,
     input.escalationValue,
+    input.vatInclusive,
+    input.residualGuarantee,
     input.perspective,
   ]);
 
@@ -1988,6 +2065,16 @@ function summaryRows(result) {
     ['Term (months)', s.termMonths],
     ['Frequency', s.frequencyLabel],
     ['Timing', s.timing],
+    [
+      'Payment dates',
+      s.paymentBasis === 'bsMonthEnd'
+        ? `BS month end${input.prorateFirst ? ', first payment prorated' : ', full first payment'}`
+        : 'Same day each period from commencement',
+    ],
+    ['Payments in all', s.numberOfPayments],
+    ['First payment date', s.firstPayment ? s.firstPayment.date : '—'],
+    ['First payment', s.firstPayment ? round2(s.firstPayment.gross) : 0],
+    ['Last payment date', s.lastPayment ? s.lastPayment.date : '—'],
     ['Payment per period', round2(input.payment)],
     ['Annual rate (%)', input.annualRate],
     ['Rate convention', input.rateConvention],

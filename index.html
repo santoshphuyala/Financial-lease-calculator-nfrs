@@ -147,6 +147,21 @@
               </div>
             </div>
 
+            <div class="field">
+              <label for="paymentBasis">Payment dates</label>
+              <select class="control" id="paymentBasis" name="paymentBasis">
+                <option value="bsMonthEnd">BS month end (Nepali practice)</option>
+                <option value="period">Same day each period</option>
+              </select>
+              <p class="help" id="paymentBasisHelp"></p>
+            </div>
+
+            <label class="check" id="prorateWrap">
+              <input type="checkbox" id="prorateFirst" name="prorateFirst" />
+              <span>Prorate the first payment for a part-month</span>
+            </label>
+            <p class="help" id="prorateHelp"></p>
+
             <div class="field-row">
               <div class="field">
                 <label for="escalationMode">Escalation</label>
@@ -620,6 +635,11 @@
                 commencement, plus initial direct costs, plus restoration costs, less incentives received.
               </li>
               <li>
+                <strong>Payment dates.</strong> By default each payment falls on the last day of a BS
+                month, with the first (and closing) part-month prorated by calendar days; the
+                alternative grid puts every payment on the same day of each period.
+              </li>
+              <li>
                 <strong>Subsequent measurement.</strong> Interest accretes at the periodic rate, payments
                 reduce the liability, and the ROU asset is depreciated straight line.
               </li>
@@ -639,6 +659,7 @@
             <header class="card-head"><div><h2>Assumptions &amp; limitations</h2></div></header>
             <ul class="notice-list">
               <li>Payments are level within each year; escalation is applied to the payment schedule at each lease anniversary and compounds unless "fixed per year" is chosen.</li>
+              <li>Payment dates follow the BS month end by default — the last day of each Bikram Sambat month. A lease that starts mid-month pays a prorated first instalment, and the closing part-month is prorated the same way, so the payments cover exactly the term. Choose "Same day each period" for a 30-day style grid anchored on the commencement date.</li>
               <li>Depreciation is straight line with no residual value and no impairment review. Restoration costs are not accreted.</li>
               <li>Recoverable VAT is excluded from the liability and shown as an input credit. Non-recoverable VAT should be left inside the payment.</li>
               <li>Tax depreciation, deferred tax and TDS withholding are out of scope.</li>
