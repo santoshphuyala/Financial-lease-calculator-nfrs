@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sajilo Lease — NFRS 16 Lease Calculator</title>
+  <meta name="description" content="Free NFRS 16 (IFRS 16) lease calculator for Nepal: lease liability, right-of-use asset, Bikram Sambat fiscal years, amortisation schedule, journals and Excel export." />
+  <meta name="theme-color" content="#F6F5F1" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23B42318'/%3E%3Cpath d='M18 46V20h7l14 17V20h7v26h-7L25 29v17z' fill='%23fff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#workspace">Skip to results</a>
+
+  <header class="appbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="20" height="20" fill="none">
+          <path d="M6 25V7h4.6L20 19.7V7h4v18h-4.6L10 12.3V25H6Z" fill="currentColor"/>
+        </svg>
+      </span>
+      <span class="brand-text">
+        <strong>Sajilo Lease</strong>
+        <span>NFRS 16 right-of-use calculator</span>
+      </span>
+      <span class="pill pill-crimson">Nepal</span>
+    </div>
+
+    <div class="appbar-actions">
+      <div class="segmented segmented-sm" role="group" aria-label="Perspective">
+        <button type="button" data-perspective="lessee" class="is-active" aria-pressed="true" title="Lessee accounting (NFRS 16 lessee)">Lessee</button>
+        <button type="button" data-perspective="lessor" aria-pressed="false" title="Lessor finance-lease accounting">Lessor</button>
+      </div>
+      <div class="segmented segmented-sm" role="group" aria-label="Date system">
+        <button type="button" data-date-system="AD" class="is-active" aria-pressed="true" title="Gregorian dates and fiscal years">AD</button>
+        <button type="button" data-date-system="BS" aria-pressed="false" title="Bikram Sambat dates and Nepali fiscal years">BS</button>
+      </div>
+      <div class="field-inline">
+        <label class="sr-only" for="currency">Currency</label>
+        <select id="currency" class="control control-compact">
+          <option value="NPR">NPR</option>
+          <option value="INR">INR</option>
+          <option value="USD">USD</option>
+          <option value="EUR">EUR</option>
+          <option value="AED">AED</option>
+        </select>
+      </div>
+      <div class="segmented segmented-sm" role="group" aria-label="Number format">
+        <button type="button" data-locale="en-IN" class="is-active" title="Nepali lakh/crore grouping">Lakh</button>
+        <button type="button" data-locale="en-US" title="International grouping">Intl.</button>
+      </div>
+      <button type="button" class="btn btn-quiet" id="xlsxBtn" title="Download every schedule as an Excel workbook">
+        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true"><path d="M4 3h8l4 4v10H4V3Zm8 0v4h4M7 11l3 3m0-3-3 3m6-3 3 3m0-3-3 3" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        Excel
+      </button>
+      <button type="button" class="btn btn-quiet" id="shareBtn">
+        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true"><path d="M12.5 6.5 8 4.2a3 3 0 1 0 0 11.6l4.5-2.3M7.5 13.5 12 15.8a3 3 0 1 0 0-11.6L7.5 6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        Share
+      </button>
+      <button type="button" class="btn btn-quiet" id="printBtn">
+        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true"><path d="M6 7V3h8v4M6 14H4V7h12v7h-2M6 11h8v6H6v-6Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+        Print
+      </button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- ------------------------------------------------------------------ -->
+    <!-- Inputs                                                              -->
+    <!-- ------------------------------------------------------------------ -->
+    <aside class="sidebar" aria-label="Lease inputs">
+      <div id="leaseForm">
+        <div class="preset-row" role="group" aria-label="Presets">
+          <span class="preset-label">Start from</span>
+          <button type="button" class="preset" data-preset="office">Office</button>
+          <button type="button" class="preset" data-preset="vehicle">Vehicle</button>
+          <button type="button" class="preset" data-preset="equipment">Equipment</button>
+          <button type="button" class="preset" data-preset="short">Short-term</button>
+        </div>
+
+        <details class="group" open>
+          <summary><span class="group-num">01</span> Lease</summary>
+          <div class="group-body">
+            <div class="field">
+              <label for="leaseName">Lease name <span class="unit">optional</span></label>
+              <input class="control" id="leaseName" name="leaseName" type="text" maxlength="80" placeholder="e.g. Lazimpat office floor" autocomplete="off" />
+            </div>
+
+            <div class="field" id="adDateWrap">
+              <label for="commencementDate">Commencement date <span class="unit">AD</span></label>
+              <input class="control" id="commencementDate" name="commencementDate" type="date" required />
+              <p class="help" id="dateHelp">The date the lessee obtains control of the asset.</p>
+            </div>
+
+            <div class="field" id="bsDateWrap" hidden>
+              <label id="bsDateLabel">Commencement date <span class="unit">BS</span></label>
+              <div class="field-row field-row-tight bs-date-row">
+                <select class="control" id="bsYear" aria-label="Bikram Sambat year"></select>
+                <select class="control" id="bsMonth" aria-label="Bikram Sambat month"></select>
+                <select class="control" id="bsDay" aria-label="Bikram Sambat day"></select>
+              </div>
+              <p class="help" id="bsDateHelp"></p>
+            </div>
+
+            <div class="field">
+              <label for="termMonths">Lease term <span class="unit">months</span></label>
+              <input class="control" id="termMonths" name="termMonths" type="number" min="1" max="600" step="1" inputmode="numeric" required />
+              <div class="chips" id="termChips">
+                <button type="button" data-months="12">1 yr</button>
+                <button type="button" data-months="24">2 yrs</button>
+                <button type="button" data-months="36">3 yrs</button>
+                <button type="button" data-months="60">5 yrs</button>
+                <button type="button" data-months="120">10 yrs</button>
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="frequency">Frequency</label>
+                <select class="control" id="frequency" name="frequency">
+                  <option value="1">Monthly</option>
+                  <option value="3">Quarterly</option>
+                  <option value="6">Semi-annual</option>
+                  <option value="12">Annual</option>
+                </select>
+              </div>
+              <div class="field">
+                <label id="timingLabel">Timing</label>
+                <div class="segmented" role="group" aria-labelledby="timingLabel">
+                  <button type="button" data-timing="advance">Advance</button>
+                  <button type="button" data-timing="arrears">Arrears</button>
+                </div>
+              </div>
+            </div>
+            <p class="help" id="timingHelp">Paid at the start of each period.</p>
+          </div>
+        </details>
+
+        <details class="group" open>
+          <summary><span class="group-num">02</span> Payments</summary>
+          <div class="group-body">
+            <div class="field">
+              <label for="payment" id="paymentLabel">Lease payment <span class="unit">per period</span></label>
+              <div class="input-affix">
+                <span data-currency-symbol>Rs</span>
+                <input class="control" id="payment" name="payment" type="number" min="0" step="100" inputmode="decimal" required />
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="escalationMode">Escalation</label>
+                <select class="control" id="escalationMode" name="escalationMode">
+                  <option value="none">None</option>
+                  <option value="percent">% per year</option>
+                  <option value="amount">Fixed per year</option>
+                </select>
+              </div>
+              <div class="field" id="escalationValueWrap">
+                <label for="escalationValue" id="escalationValueLabel">Rate</label>
+                <div class="input-affix">
+                  <input class="control" id="escalationValue" name="escalationValue" type="number" step="0.5" inputmode="decimal" />
+                  <span id="escalationSuffix">%</span>
+                </div>
+              </div>
+            </div>
+
+            <label class="check">
+              <input type="checkbox" id="vatInclusive" name="vatInclusive" />
+              <span>Payments include VAT</span>
+            </label>
+            <div class="field" id="vatRateWrap" hidden>
+              <label for="vatRate">VAT rate</label>
+              <div class="input-affix">
+                <input class="control" id="vatRate" name="vatRate" type="number" min="0" max="50" step="0.5" inputmode="decimal" />
+                <span>%</span>
+              </div>
+              <p class="help">Recoverable VAT is excluded from the lease liability and recorded as an input credit.</p>
+            </div>
+          </div>
+        </details>
+
+        <details class="group" open>
+          <summary><span class="group-num">03</span> Discount rate</summary>
+          <div class="group-body">
+            <div class="field">
+              <label for="annualRate" id="rateLabel">Incremental borrowing rate <span class="unit">% p.a.</span></label>
+              <div class="input-affix">
+                <input class="control" id="annualRate" name="annualRate" type="number" min="0" max="100" step="0.05" inputmode="decimal" />
+                <span>%</span>
+              </div>
+              <p class="help" id="rateHelp">Use the rate implicit in the lease if readily determinable; otherwise the lessee's incremental borrowing rate (NFRS 16.26–28).</p>
+            </div>
+            <div class="field">
+              <label for="rateConvention">Rate convention</label>
+              <select class="control" id="rateConvention" name="rateConvention">
+                <option value="effective">Effective annual (compound)</option>
+                <option value="nominal">Nominal annual ÷ periods</option>
+              </select>
+              <p class="help" id="periodRateHelp"></p>
+            </div>
+          </div>
+        </details>
+
+        <details class="group">
+          <summary><span class="group-num">04</span> Day-one costs</summary>
+          <div class="group-body">
+            <div class="field">
+              <label for="initialDirectCosts">Initial direct costs</label>
+              <div class="input-affix"><span data-currency-symbol>Rs</span><input class="control" id="initialDirectCosts" name="initialDirectCosts" type="number" min="0" step="100" inputmode="decimal" /></div>
+              <p class="help" id="idcHelp">Incremental costs of obtaining the lease, capitalised into the ROU asset.</p>
+            </div>
+            <div class="field" id="prepaidWrap">
+              <label for="prepaid">Prepaid rent at commencement</label>
+              <div class="input-affix"><span data-currency-symbol>Rs</span><input class="control" id="prepaid" name="prepaid" type="number" min="0" step="100" inputmode="decimal" /></div>
+              <p class="help">Payments made at or before commencement, other than the scheduled first payment.</p>
+            </div>
+            <div class="field" id="incentivesWrap">
+              <label for="incentives">Lease incentives received</label>
+              <div class="input-affix"><span data-currency-symbol>Rs</span><input class="control" id="incentives" name="incentives" type="number" min="0" step="100" inputmode="decimal" /></div>
+              <p class="help">Deducted from the right-of-use asset.</p>
+            </div>
+            <div class="field" id="restorationWrap">
+              <label for="restoration">Restoration / dismantling estimate</label>
+              <div class="input-affix"><span data-currency-symbol>Rs</span><input class="control" id="restoration" name="restoration" type="number" min="0" step="100" inputmode="decimal" /></div>
+              <p class="help">Added to the ROU asset with a matching provision.</p>
+            </div>
+          </div>
+        </details>
+
+        <details class="group">
+          <summary><span class="group-num">05</span> End of term</summary>
+          <div class="group-body">
+            <div class="field">
+              <label for="residualGuarantee">Residual value guarantee</label>
+              <div class="input-affix"><span data-currency-symbol>Rs</span><input class="control" id="residualGuarantee" name="residualGuarantee" type="number" min="0" step="100" inputmode="decimal" /></div>
+              <p class="help">Expected amount payable under the guarantee, settled at the end of the term.</p>
+            </div>
+            <div class="field" id="purchaseWrap">
+              <label for="purchaseOption">Purchase option price</label>
+              <div class="input-affix"><span data-currency-symbol>Rs</span><input class="control" id="purchaseOption" name="purchaseOption" type="number" min="0" step="100" inputmode="decimal" /></div>
+            </div>
+            <label class="check" id="purchaseCertainWrap">
+              <input type="checkbox" id="purchaseCertain" name="purchaseCertain" />
+              <span>Reasonably certain to be exercised</span>
+            </label>
+            <label class="check" id="ownershipTransferWrap">
+              <input type="checkbox" id="ownershipTransfer" name="ownershipTransfer" />
+              <span>Ownership transfers at end of term</span>
+            </label>
+            <div class="field" id="usefulLifeWrap" hidden>
+              <label for="usefulLifeMonths">Useful life <span class="unit">months</span></label>
+              <input class="control" id="usefulLifeMonths" name="usefulLifeMonths" type="number" min="1" max="600" step="1" inputmode="numeric" />
+              <p class="help">Depreciation runs over the useful life rather than the lease term.</p>
+            </div>
+          </div>
+        </details>
+
+        <details class="group" id="lessorGroup" hidden>
+          <summary><span class="group-num">06</span> Lessor inputs</summary>
+          <div class="group-body">
+            <div class="field">
+              <label for="assetCarryingAmount">Asset carrying amount <span class="unit">cost</span></label>
+              <div class="input-affix"><span data-currency-symbol>Rs</span><input class="control" id="assetCarryingAmount" name="assetCarryingAmount" type="number" min="0" step="100" inputmode="decimal" /></div>
+              <p class="help">Cost or carrying amount of the leased asset. Leave at zero to assume it equals the net investment (no profit on sale).</p>
+            </div>
+            <div class="field">
+              <label for="guaranteedResidual">Residual value guarantee <span class="unit">guaranteed by lessee</span></label>
+              <div class="input-affix"><span data-currency-symbol>Rs</span><input class="control" id="guaranteedResidual" name="guaranteedResidual" type="number" min="0" step="100" inputmode="decimal" /></div>
+              <p class="help">Amount the lessee guarantees at the end of the term. It is a lease receipt and part of the net investment.</p>
+            </div>
+            <div class="field">
+              <label for="unguaranteedResidual">Unguaranteed residual value</label>
+              <div class="input-affix"><span data-currency-symbol>Rs</span><input class="control" id="unguaranteedResidual" name="unguaranteedResidual" type="number" min="0" step="100" inputmode="decimal" /></div>
+              <p class="help">Residual value accruing to the lessor that is not guaranteed by the lessee. Added to the net investment.</p>
+            </div>
+          </div>
+        </details>
+
+        <details class="group">
+          <summary><span class="group-num">07</span> Reporting</summary>
+          <div class="group-body">
+            <div class="field" id="fyStartWrap">
+              <label>Fiscal year start</label>
+              <div class="field-row field-row-tight">
+                <select class="control" id="fyStartMonth" name="fyStartMonth" aria-label="Fiscal year start month">
+                  <option value="1">Jan</option><option value="2">Feb</option><option value="3">Mar</option>
+                  <option value="4">Apr</option><option value="5">May</option><option value="6">Jun</option>
+                  <option value="7">Jul</option><option value="8">Aug</option><option value="9">Sep</option>
+                  <option value="10">Oct</option><option value="11">Nov</option><option value="12">Dec</option>
+                </select>
+                <select class="control" id="fyStartDay" name="fyStartDay" aria-label="Fiscal year start day"></select>
+              </div>
+              <p class="help">Nepal's fiscal year starts on 1 Shrawan, around 17 July. Switch to BS dates for exact Bikram Sambat years.</p>
+            </div>
+            <div class="field" id="fyFixedWrap" hidden>
+              <label>Fiscal year</label>
+              <p class="help" id="fyFixedHelp">Bikram Sambat fiscal years run from 1 Shrawan to the end of Ashadh (about 17 July to 16 July).</p>
+            </div>
+            <label class="check" id="showAdFyWrap" hidden>
+              <input type="checkbox" id="showAdFy" name="showAdFy" />
+              <span>Show the AD fiscal year beside the BS label</span>
+            </label>
+            <button type="button" class="btn btn-quiet btn-block" id="resetBtn">Reset to defaults</button>
+          </div>
+        </details>
+      </div>
+    </aside>
+
+    <!-- ------------------------------------------------------------------ -->
+    <!-- Results                                                             -->
+    <!-- ------------------------------------------------------------------ -->
+    <main class="workspace" id="workspace">
+      <div id="errorBanner" class="banner banner-error" role="alert" hidden></div>
+
+      <section class="print-summary" aria-hidden="true">
+        <h1>Sajilo Lease — NFRS 16 calculation</h1>
+        <p id="printMeta"></p>
+        <p class="print-note">
+          Prepared from the inputs below. Right-of-use accounting under NFRS 16 / IFRS 16.
+          Figures rounded to two decimals.
+        </p>
+      </section>
+
+      <section class="kpis" aria-label="Key figures">
+        <article class="kpi kpi-primary">
+          <span class="kpi-label" id="kpiLiabilityLabel">Lease liability <span>at commencement</span></span>
+          <span class="kpi-value" id="kpiLiability">—</span>
+          <span class="kpi-sub" id="kpiLiabilitySub">—</span>
+        </article>
+        <article class="kpi">
+          <span class="kpi-label" id="kpiRouLabel">Right-of-use asset</span>
+          <span class="kpi-value" id="kpiRou">—</span>
+          <span class="kpi-sub" id="kpiRouSub">—</span>
+        </article>
+        <article class="kpi">
+          <span class="kpi-label" id="kpiInterestLabel">Finance cost <span>over the term</span></span>
+          <span class="kpi-value" id="kpiInterest">—</span>
+          <span class="kpi-sub" id="kpiInterestSub">—</span>
+        </article>
+        <article class="kpi">
+          <span class="kpi-label" id="kpiPaymentsLabel">Total lease payments</span>
+          <span class="kpi-value" id="kpiPayments">—</span>
+          <span class="kpi-sub" id="kpiPaymentsSub">—</span>
+        </article>
+      </section>
+      <p class="sr-only" role="status" id="liveSummary"></p>
+
+      <nav class="tabs" role="tablist" aria-label="Result views">
+        <button type="button" role="tab" id="tab-overview" aria-controls="panel-overview" aria-selected="true" data-tab="overview">Overview</button>
+        <button type="button" role="tab" id="tab-schedule" aria-controls="panel-schedule" aria-selected="false" tabindex="-1" data-tab="schedule">Amortisation</button>
+        <button type="button" role="tab" id="tab-journal" aria-controls="panel-journal" aria-selected="false" tabindex="-1" data-tab="journal">Journal entries</button>
+        <button type="button" role="tab" id="tab-fiscal" aria-controls="panel-fiscal" aria-selected="false" tabindex="-1" data-tab="fiscal">Fiscal year</button>
+        <button type="button" role="tab" id="tab-portfolio" aria-controls="panel-portfolio" aria-selected="false" tabindex="-1" data-tab="portfolio">Portfolio</button>
+        <button type="button" role="tab" id="tab-method" aria-controls="panel-method" aria-selected="false" tabindex="-1" data-tab="method">Method &amp; notes</button>
+      </nav>
+
+      <!-- Overview ------------------------------------------------------- -->
+      <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+        <div class="card-grid card-grid-2">
+          <article class="card">
+            <header class="card-head">
+              <div>
+                <h2>Liability &amp; right-of-use asset</h2>
+                <p id="chartLiabilityNote">How the two carrying amounts unwind over the lease term.</p>
+              </div>
+              <div class="legend" id="chartLiabilityLegend">
+                <span><i class="swatch" style="--swatch:#B42318"></i>Lease liability</span>
+                <span><i class="swatch" style="--swatch:#0E7C66"></i>ROU asset</span>
+              </div>
+            </header>
+            <div class="chart" id="chartLiability" role="img" aria-label="Lease liability and right-of-use asset over time"></div>
+          </article>
+
+          <article class="card">
+            <header class="card-head">
+              <div>
+                <h2>P&amp;L charge by fiscal year</h2>
+                <p id="chartPnlNote">Interest and depreciation, the two components of lease expense.</p>
+              </div>
+              <div class="legend" id="chartPnlLegend">
+                <span><i class="swatch" style="--swatch:#B42318"></i>Interest</span>
+                <span><i class="swatch" style="--swatch:#E3A008"></i>Depreciation</span>
+              </div>
+            </header>
+            <div class="chart" id="chartPnl" role="img" aria-label="Interest and depreciation by fiscal year"></div>
+          </article>
+        </div>
+
+        <div class="card-grid card-grid-2">
+          <article class="card">
+            <header class="card-head">
+              <div>
+                <h2 id="buildCardTitle">Day-one build-up</h2>
+                <p id="buildCardNote">How the right-of-use asset is measured (NFRS 16.24).</p>
+              </div>
+            </header>
+            <table class="table table-tight" id="rouBuildTable">
+              <tbody></tbody>
+            </table>
+          </article>
+
+          <article class="card">
+            <header class="card-head">
+              <div>
+                <h2>Integrity checks</h2>
+                <p>Every schedule is reconciled before it is displayed.</p>
+              </div>
+              <span class="pill" id="checkSummary">—</span>
+            </header>
+            <ul class="checks" id="checksList"></ul>
+          </article>
+        </div>
+
+        <article class="card" id="advisoryCard">
+          <header class="card-head">
+            <div>
+              <h2 id="advisoryTitle">Recognition exemptions</h2>
+              <p id="advisoryNote">Short-term and low-value leases may be expensed instead.</p>
+            </div>
+          </header>
+          <div id="advisory"></div>
+        </article>
+
+        <article class="card" id="warningsCard" hidden>
+          <header class="card-head"><div><h2>Assumptions to review</h2></div></header>
+          <ul class="notice-list" id="warningsList"></ul>
+        </article>
+      </section>
+
+      <!-- Schedule ------------------------------------------------------ -->
+      <section class="panel" id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule" hidden>
+        <article class="card">
+          <header class="card-head card-head-wrap">
+            <div>
+              <h2>Amortisation schedule</h2>
+              <p id="scheduleCaption">Interest at the periodic rate; straight-line depreciation on the ROU asset.</p>
+            </div>
+            <div class="toolbar">
+              <label class="sr-only" for="scheduleGroup">Group by</label>
+              <select class="control control-compact" id="scheduleGroup">
+                <option value="period">Each payment period</option>
+                <option value="year">Lease year</option>
+              </select>
+              <button type="button" class="btn btn-quiet" id="downloadSchedule">CSV</button>
+              <button type="button" class="btn btn-quiet" id="downloadScheduleXlsx">Excel</button>
+            </div>
+          </header>
+          <div class="table-scroll">
+            <table class="table table-num" id="scheduleTable">
+              <thead></thead>
+              <tbody></tbody>
+              <tfoot></tfoot>
+            </table>
+          </div>
+          <p class="footnote" id="scheduleNote"></p>
+        </article>
+      </section>
+
+      <!-- Journal ------------------------------------------------------- -->
+      <section class="panel" id="panel-journal" role="tabpanel" aria-labelledby="tab-journal" hidden>
+        <article class="card">
+          <header class="card-head">
+            <div>
+              <h2 id="journalDayOneTitle">Day 1 — initial recognition</h2>
+              <p id="journalDayOneNote">Dr right-of-use asset; Cr lease liability, cash and provisions.</p>
+            </div>
+            <span class="pill" id="journalDayOneBalance">Balanced</span>
+          </header>
+          <table class="table journal-table" id="journalDayOne">
+            <thead>
+              <tr><th>Account</th><th class="num">Debit</th><th class="num">Credit</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </article>
+
+        <article class="card">
+          <header class="card-head card-head-wrap">
+            <div>
+              <h2>Subsequent measurement</h2>
+              <p>One balanced entry per period: interest, payment, VAT and depreciation.</p>
+            </div>
+            <div class="toolbar">
+              <button type="button" class="btn btn-quiet" id="downloadJournal">CSV</button>
+              <button type="button" class="btn btn-quiet" id="downloadJournalXlsx">Excel</button>
+            </div>
+          </header>
+          <div class="table-scroll">
+            <table class="table table-num journal-matrix" id="journalTable">
+              <thead></thead>
+              <tbody></tbody>
+              <tfoot></tfoot>
+            </table>
+          </div>
+          <p class="footnote" id="journalNote">
+            Dr Finance cost and Dr Lease liability are funded by Cr Cash; interest accretes back to the
+            liability. Depreciation is charged against accumulated depreciation. Each row balances.
+          </p>
+        </article>
+      </section>
+
+      <!-- Fiscal -------------------------------------------------------- -->
+      <section class="panel" id="panel-fiscal" role="tabpanel" aria-labelledby="tab-fiscal" hidden>
+        <article class="card">
+          <header class="card-head card-head-wrap">
+            <div>
+              <h2>Fiscal-year report</h2>
+              <p id="fiscalCaption">Lease expense, cash flows and balance-sheet positions by fiscal year.</p>
+            </div>
+            <div class="toolbar">
+              <button type="button" class="btn btn-quiet" id="downloadFiscal">CSV</button>
+              <button type="button" class="btn btn-quiet" id="downloadFiscalXlsx">Excel</button>
+            </div>
+          </header>
+          <div class="table-scroll">
+            <table class="table table-num" id="fiscalTable">
+              <thead></thead>
+              <tbody></tbody>
+              <tfoot></tfoot>
+            </table>
+          </div>
+          <p class="footnote" id="fiscalNote"></p>
+        </article>
+
+        <article class="card">
+          <header class="card-head card-head-wrap">
+            <div>
+              <h2>Monthly roll-forward</h2>
+              <p id="monthlyCaption">Closing liability and ROU asset at the end of each month.</p>
+            </div>
+            <div class="toolbar">
+              <button type="button" class="btn btn-quiet" id="downloadMonthly">CSV</button>
+            </div>
+          </header>
+          <div class="table-scroll">
+            <table class="table table-num" id="monthlyTable">
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p class="footnote" id="monthlyNote"></p>
+        </article>
+      </section>
+
+      <!-- Portfolio ----------------------------------------------------- -->
+      <section class="panel" id="panel-portfolio" role="tabpanel" aria-labelledby="tab-portfolio" hidden>
+        <article class="card">
+          <header class="card-head card-head-wrap">
+            <div>
+              <h2>Lease portfolio</h2>
+              <p>Add each lease you work on, then review the combined balance-sheet exposure and annual charge.</p>
+            </div>
+            <div class="toolbar">
+              <button type="button" class="btn btn-quiet" id="addToPortfolio">Add current lease</button>
+              <button type="button" class="btn btn-quiet" id="downloadPortfolio">CSV</button>
+              <button type="button" class="btn btn-quiet" id="downloadPortfolioXlsx">Excel</button>
+            </div>
+          </header>
+
+          <div class="kpis kpis-compact" role="group" aria-label="Portfolio totals">
+            <article class="kpi">
+              <span class="kpi-label">Leases</span>
+              <span class="kpi-value" id="pfCount">0</span>
+              <span class="kpi-sub" id="pfCountSub">Nothing saved yet</span>
+            </article>
+            <article class="kpi">
+              <span class="kpi-label">Liability / net investment</span>
+              <span class="kpi-value" id="pfLiability">—</span>
+              <span class="kpi-sub" id="pfLiabilitySub">At commencement</span>
+            </article>
+            <article class="kpi">
+              <span class="kpi-label">ROU asset / gross investment</span>
+              <span class="kpi-value" id="pfRou">—</span>
+              <span class="kpi-sub" id="pfRouSub">At commencement</span>
+            </article>
+            <article class="kpi">
+              <span class="kpi-label">Charge in the first year</span>
+              <span class="kpi-value" id="pfCharge">—</span>
+              <span class="kpi-sub" id="pfChargeSub">Interest / finance income + depreciation</span>
+            </article>
+          </div>
+
+          <div id="portfolioEmpty" class="empty-state">
+            <strong>No leases in the portfolio yet.</strong>
+            <p>Set up a lease on the left, then use <em>Add current lease</em> to keep it here. Everything stays in this browser.</p>
+          </div>
+
+          <div class="table-scroll" id="portfolioTableWrap" hidden>
+            <table class="table table-num" id="portfolioTable">
+              <thead></thead>
+              <tbody></tbody>
+              <tfoot></tfoot>
+            </table>
+          </div>
+
+          <div class="toolbar toolbar-right" id="portfolioActions" hidden>
+            <button type="button" class="btn btn-quiet" id="clearPortfolio">Clear all</button>
+          </div>
+          <p class="footnote">
+            Portfolio entries are stored in this browser only. Removing a lease does not affect the lease
+            currently loaded on the left.
+          </p>
+        </article>
+      </section>
+
+      <!-- Method -------------------------------------------------------- -->
+      <section class="panel" id="panel-method" role="tabpanel" aria-labelledby="tab-method" hidden>
+        <div class="card-grid card-grid-2">
+          <article class="card">
+            <header class="card-head"><div><h2>How the numbers are built</h2><p id="methodNote">Following NFRS 16 / IFRS 16.</p></div></header>
+            <ol class="steps" id="methodSteps">
+              <li>
+                <strong>Lease liability.</strong> Present value of lease payments not paid at commencement,
+                discounted at the periodic rate derived from the annual rate.
+                <code>PV = Σ payment<sub>t</sub> ÷ (1 + r)<sup>t</sup></code>
+              </li>
+              <li>
+                <strong>Right-of-use asset.</strong> Liability, plus payments made at or before
+                commencement, plus initial direct costs, plus restoration costs, less incentives received.
+              </li>
+              <li>
+                <strong>Subsequent measurement.</strong> Interest accretes at the periodic rate, payments
+                reduce the liability, and the ROU asset is depreciated straight line.
+              </li>
+              <li>
+                <strong>Terminal payments.</strong> Residual value guarantees and purchase options that are
+                reasonably certain are discounted and settled at the end of the term.
+              </li>
+              <li>
+                <strong>Presentation.</strong> Results are grouped into fiscal years — Bikram Sambat
+                (1 Shrawan – Ashadh end) or the AD year you choose — with interest and depreciation split
+                by day across the boundary.
+              </li>
+            </ol>
+          </article>
+
+          <article class="card">
+            <header class="card-head"><div><h2>Assumptions &amp; limitations</h2></div></header>
+            <ul class="notice-list">
+              <li>Payments are level within each year; escalation is applied to the payment schedule at each lease anniversary and compounds unless "fixed per year" is chosen.</li>
+              <li>Depreciation is straight line with no residual value and no impairment review. Restoration costs are not accreted.</li>
+              <li>Recoverable VAT is excluded from the liability and shown as an input credit. Non-recoverable VAT should be left inside the payment.</li>
+              <li>Tax depreciation, deferred tax and TDS withholding are out of scope.</li>
+              <li>No reassessment, modification or remeasurement is modelled. A change in term, rate or payments requires a fresh calculation.</li>
+              <li>Interest accrues once per payment period at the periodic rate; for fiscal reporting each period's interest is then spread across the days that period covers. It is not a 365-day money-market calculation.</li>
+              <li>Figures are rounded for display. Use the CSV or Excel export for the unrounded working.</li>
+            </ul>
+          </article>
+        </div>
+
+        <div class="card-grid card-grid-2">
+          <article class="card">
+            <header class="card-head"><div><h2>Lessor finance-lease treatment</h2></div></header>
+            <ul class="notice-list">
+              <li>The lessor derecognises the leased asset and recognises a net investment equal to the present value of the lease receipts plus any unguaranteed residual.</li>
+              <li>Gross investment is the undiscounted receipts plus the unguaranteed residual; unearned finance income is the difference between the gross and net investment and is released over the term using the effective-interest method.</li>
+              <li>Where the carrying amount of the asset differs from the net investment, the difference is a profit or loss on sale recognised on day one.</li>
+              <li>Receipts collected at commencement reduce the net investment immediately; they are not interest.</li>
+              <li>This is a finance-lease (sales-type) model. Operating-lease accounting is out of scope.</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <header class="card-head"><div><h2>NFRS 16 references</h2></div></header>
+            <table class="table table-tight">
+              <thead><tr><th>Area</th><th>Reference</th></tr></thead>
+              <tbody>
+                <tr><td>Recognition exemptions — short-term &amp; low-value</td><td>NFRS 16.5–8</td></tr>
+                <tr><td>Initial measurement of the ROU asset</td><td>NFRS 16.24</td></tr>
+                <tr><td>Initial measurement of the lease liability</td><td>NFRS 16.26–28</td></tr>
+                <tr><td>Subsequent measurement of the ROU asset</td><td>NFRS 16.29–32</td></tr>
+                <tr><td>Subsequent measurement of the lease liability</td><td>NFRS 16.36–38</td></tr>
+                <tr><td>Lessor finance leases</td><td>NFRS 16.61–66</td></tr>
+                <tr><td>Reassessment &amp; modification</td><td>NFRS 16.39–46</td></tr>
+                <tr><td>Presentation &amp; disclosure</td><td>NFRS 16.47–60</td></tr>
+              </tbody>
+            </table>
+            <p class="footnote">
+              This calculator is an analytical aid. It does not constitute audit, tax or accounting advice.
+              Confirm the discount rate, lease term and classification with your auditor before reporting.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <footer class="workspace-foot">
+        <span>Sajilo Lease · NFRS 16 calculator for Nepal</span>
+        <span>Rates and amounts stay in your browser. Nothing is uploaded.</span>
+      </footer>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="assets/app.js"></script>
+</body>
+</html>
