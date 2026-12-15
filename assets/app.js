@@ -1235,10 +1235,19 @@ function renderFiscal(result) {
   );
   setText(
     'fiscalNote',
-    'Interest and depreciation are spread across the days they accrue in, so annual or quarterly ' +
-      'periods that straddle a fiscal-year boundary are split correctly. Cash flows sit in the year of ' +
+    (isLessor
+      ? 'Finance income is spread across the days it accrues in, so annual or quarterly periods that ' +
+        'straddle a fiscal-year boundary are split correctly. '
+      : 'Interest and depreciation are spread across the days they accrue in, so annual or quarterly ' +
+        'periods that straddle a fiscal-year boundary are split correctly. ') +
+      'Cash flows sit in the year of ' +
       'payment, and additions are shown in the year the lease is recognised. Opening balances carry ' +
       'forward from one year to the next, so the columns form a complete roll-forward. ' +
+      (isLessor
+        ? 'Receipts collected at commencement appear in cash received but not in receipts applied, ' +
+          'because the net investment is recognised after that receipt. '
+        : 'A payment made at commencement appears in cash paid but not in principal repaid, because ' +
+          'the liability is measured after that payment. ') +
       `Amounts in ${result.input.currency}, rounded for display.`,
   );
 
