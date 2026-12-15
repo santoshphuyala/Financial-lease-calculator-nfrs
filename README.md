@@ -148,7 +148,7 @@ server.mjs             zero-dependency static server
 
 ## Tests
 
-`npm test` runs 43 tests, including:
+`npm test` runs 44 tests, including:
 
 - the IFRS 16 reference example — 10,000 paid annually in arrears for five years at 5%, which must
   discount to **43,294.77**;

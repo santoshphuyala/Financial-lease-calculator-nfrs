@@ -99,9 +99,22 @@ export function monthSpan(start, end) {
  * the usual Gregorian date of 1 Shrawan).
  */
 export function fiscalYearOf(dt, startMonth, startDay) {
-  const afterStart = dt.m > startMonth || (dt.m === startMonth && dt.d >= startDay);
+  // A 31st in a 30-day month (or a 29th in February) collapses onto the last
+  // day of that month instead of rolling into the next one.
+  const startDayThisYear = Math.min(startDay, daysInMonth(dt.y, startMonth));
+  const afterStart = dt.m > startMonth || (dt.m === startMonth && dt.d >= startDayThisYear);
   const startYear = afterStart ? dt.y : dt.y - 1;
   const endYear = startYear + 1;
+  const start = {
+    y: startYear,
+    m: startMonth,
+    d: Math.min(startDay, daysInMonth(startYear, startMonth)),
+  };
+  const nextStart = {
+    y: endYear,
+    m: startMonth,
+    d: Math.min(startDay, daysInMonth(endYear, startMonth)),
+  };
   return {
     key: `AD-${startYear}`,
     label: `FY ${startYear}/${pad2(endYear % 100)}`,
@@ -109,8 +122,8 @@ export function fiscalYearOf(dt, startMonth, startDay) {
     startYear,
     endYear,
     system: 'AD',
-    start: { y: startYear, m: startMonth, d: startDay },
-    end: addDays({ y: startYear + 1, m: startMonth, d: startDay }, -1),
+    start,
+    end: addDays(nextStart, -1),
   };
 }
 
@@ -197,7 +210,7 @@ export function normalizeInput(raw = {}) {
   input.showAdFy = bool(input.showAdFy);
   input.leaseName = String(input.leaseName ?? '').slice(0, 80);
   input.fyStartMonth = clamp(Math.round(num(input.fyStartMonth, 7)), 1, 12);
-  input.fyStartDay = clamp(Math.round(num(input.fyStartDay, 17)), 1, 28);
+  input.fyStartDay = clamp(Math.round(num(input.fyStartDay, 17)), 1, 31);
   input.formatLocale = input.formatLocale === 'en-US' ? 'en-US' : 'en-IN';
   input.currency = ['NPR', 'INR', 'USD', 'EUR', 'AED'].includes(input.currency)
     ? input.currency
@@ -868,9 +881,10 @@ function buildFiscalReport({
 }) {
   const map = new Map();
 
-  const bucketFor = (fy) => {
+  const bucketFor = (fy, anchor) => {
     if (!map.has(fy.key)) {
       map.set(fy.key, {
+        sortKey: anchor || null,
         key: fy.key,
         label: fy.label,
         shortLabel: fy.shortLabel,
@@ -917,7 +931,7 @@ function buildFiscalReport({
     // Cash flows land in the year of their payment date.
     if (row.payment || row.cash) {
       const payDate = parseISO(row.paymentDate) || start;
-      const bucket = bucketFor(fyFor(payDate));
+      const bucket = bucketFor(fyFor(payDate), row.monthStart);
       const isCommencement = row.paymentDate === commencementISO;
       bucket.receipts += row.payment;
       if (!isCommencement) bucket.principal += row.payment;
@@ -935,7 +949,7 @@ function buildFiscalReport({
       while (dayDiff(cursor, end) > 0 && guard < 40) {
         guard += 1;
         const fy = fyFor(cursor);
-        const bucket = bucketFor(fy);
+        const bucket = bucketFor(fy, toISO(cursor));
         const exclusiveEnd = fy.end ? addDays(fy.end, 1) : end;
         const segmentEnd = dayDiff(exclusiveEnd, end) < 0 ? end : exclusiveEnd;
         const days = dayDiff(cursor, segmentEnd);
@@ -946,13 +960,18 @@ function buildFiscalReport({
       }
     }
 
-    const startBucket = bucketFor(fyFor(start));
+    const startBucket = bucketFor(fyFor(start), row.monthStart);
     startBucket.months += 1;
   }
 
-  // Insertion order is chronological: the monthly walk and the day-by-day
-  // interest split both move forward in time.
-  const ordered = [...map.values()];
+  // Sort by the first month that touches each year, so a month that straddles a
+  // boundary — where the payment at the end belongs to the next year — still
+  // chains in the right order.
+  const ordered = [...map.values()].sort((a, b) => {
+    const left = a.sortKey || '9999-12-31';
+    const right = b.sortKey || '9999-12-31';
+    return left < right ? -1 : left > right ? 1 : a.startYear - b.startYear;
+  });
 
   // Chain positions and put the initial measurement in the commencement year.
   let previous = null;

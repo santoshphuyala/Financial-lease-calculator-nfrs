@@ -712,3 +712,43 @@ test('journals post each cash flow exactly once', () => {
   ));
   close(collected, lessor.summary.totalCash, 0.01, 'cash collected once');
 });
+
+test('custom fiscal-year starts clamp to the month and still chain', () => {
+  // 31 December: a plain mid-month lease.
+  const dec = computeLease({
+    ...base,
+    commencementDate: '2026-02-10',
+    termMonths: 24,
+    frequency: 1,
+    timing: 'arrears',
+    payment: 10000,
+    annualRate: 9,
+    fyStartMonth: 12,
+    fyStartDay: 31,
+  });
+  assert.equal(dec.fiscal[0].start, '2025-12-31');
+  assert.equal(dec.fiscal[0].end, '2026-12-30');
+  assert.equal(dec.fiscal[1].start, '2026-12-31');
+  assert.equal(dec.fiscal.at(-1).closingLiability, 0);
+
+  // 29 February: the boundary itself moves in non-leap years and a monthly
+  // period straddles it, so the ordering must follow the fiscal start.
+  const feb = computeLease({
+    ...base,
+    commencementDate: '2026-02-10',
+    termMonths: 24,
+    frequency: 1,
+    timing: 'arrears',
+    payment: 10000,
+    annualRate: 9,
+    fyStartMonth: 2,
+    fyStartDay: 29,
+  });
+  assert.deepEqual(feb.fiscal.map((f) => f.label), ['FY 2025/26', 'FY 2026/27', 'FY 2027/28']);
+  let opening = 0;
+  for (const bucket of feb.fiscal) {
+    close(bucket.openingLiability, opening, 0.01, `${bucket.label} opening`);
+    opening = bucket.closingLiability;
+  }
+  close(feb.fiscal.at(-1).closingLiability, 0, 0.01, 'settles');
+});
