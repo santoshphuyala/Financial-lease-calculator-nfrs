@@ -24,7 +24,7 @@
  *   on the net investment at the rate implicit in the lease.
  */
 
-import { bsFiscalYear } from './bs.js';
+import { adToBs, bsFiscalYear, bsToAd, daysInBsMonth } from './bs.js';
 
 const FREQUENCY_MONTHS = { 1: 1, 3: 3, 6: 6, 12: 12 };
 const FREQUENCY_LABELS = { 1: 'Monthly', 3: 'Quarterly', 6: 'Semi-annual', 12: 'Annual' };
@@ -95,6 +95,43 @@ export function monthSpan(start, end) {
 }
 
 /**
+ * Continuous months between two dates: whole months plus the fraction of the
+ * current month that has elapsed. `addMonths(a, monthsBetween(a, b)) === b`
+ * whenever b sits on the same day-of-month grid as a.
+ */
+export function monthsBetween(from, to) {
+  if (!from || !to) return 0;
+  const target = toISO(to);
+  let k = monthSpan(from, to);
+  let base = addMonths(from, k);
+  while (k > 0 && toISO(base) > target) {
+    k -= 1;
+    base = addMonths(from, k);
+  }
+  while (toISO(addMonths(from, k + 1)) <= target) {
+    k += 1;
+    base = addMonths(from, k);
+  }
+  const next = addMonths(from, k + 1);
+  const span = dayDiff(base, next);
+  const used = dayDiff(base, to);
+  return span > 0 ? k + used / span : k;
+}
+
+/** Last day of the Bikram Sambat month that contains an AD date. */
+export function bsMonthEnd(ad) {
+  const bs = adToBs(ad);
+  if (!bs) return null;
+  return bsToAd({ y: bs.y, m: bs.m, d: daysInBsMonth(bs.y, bs.m) });
+}
+
+/** Advance a BS year/month by k months (day is irrelevant here). */
+export function addBsMonths(bs, k) {
+  const total = bs.y * 12 + (bs.m - 1) + k;
+  return { y: Math.floor(total / 12), m: (total % 12) + 1 };
+}
+
+/**
  * Fiscal year of an AD date, using a fixed month/day start (default 17 July,
  * the usual Gregorian date of 1 Shrawan).
  */
@@ -141,7 +178,9 @@ export const DEFAULT_INPUT = Object.freeze({
   commencementDate: '2026-01-01',
   termMonths: 60,
   frequency: 1,
-  timing: 'advance',
+  timing: 'arrears',
+  paymentBasis: 'bsMonthEnd',
+  prorateFirst: true,
   payment: 25000,
   vatInclusive: false,
   vatRate: 13,
@@ -184,6 +223,10 @@ export function normalizeInput(raw = {}) {
   input.termMonths = Math.max(0, Math.round(num(input.termMonths, 0)));
   input.frequency = FREQUENCY_MONTHS[num(input.frequency, 1)] ? num(input.frequency, 1) : 1;
   input.timing = input.timing === 'arrears' ? 'arrears' : 'advance';
+  input.paymentBasis = input.paymentBasis === 'period' ? 'period' : 'bsMonthEnd';
+  // Month-end billing is an arrears schedule by definition.
+  if (input.paymentBasis === 'bsMonthEnd') input.timing = 'arrears';
+  input.prorateFirst = bool(input.prorateFirst);
   input.payment = Math.max(0, num(input.payment, 0));
   input.vatInclusive = bool(input.vatInclusive);
   input.vatRate = clamp(num(input.vatRate, 13), 0, 50);
@@ -285,7 +328,7 @@ export function computeLease(rawInput = {}) {
       message: `Lease term must cover at least one ${FREQUENCY_LABELS[freq].toLowerCase()} payment period.`,
     });
   }
-  if (termMonths % freq !== 0 && n >= 1) {
+  if (input.paymentBasis !== 'bsMonthEnd' && termMonths % freq !== 0 && n >= 1) {
     const leftover = termMonths - n * freq;
     warnings.push(
       `A ${termMonths}-month term is not a whole number of ${FREQUENCY_LABELS[freq].toLowerCase()} periods. ` +
@@ -314,27 +357,82 @@ export function computeLease(rawInput = {}) {
   };
 
   const vatFactor = input.vatInclusive ? 1 + input.vatRate / 100 : 1;
+  const termEnd = addMonths(commencement, termMonths);
+  const monthEndBasis = input.paymentBasis === 'bsMonthEnd';
+
+  /* Payment slots: a date plus the fraction of a full period it represents.
+   * Month-end billing follows the Bikram Sambat calendar, so the first (and
+   * last) part-month is prorated by days when the lease does not start on the
+   * first of a BS month. */
+  const slots = [];
+  if (monthEndBasis) {
+    const startBs = adToBs(commencement);
+    if (startBs) {
+      for (let k = 0; ; k += 1) {
+        const bsMonth = addBsMonths(startBs, k * freq);
+        const end = bsToAd({
+          y: bsMonth.y,
+          m: bsMonth.m,
+          d: daysInBsMonth(bsMonth.y, bsMonth.m),
+        });
+        if (!end || toISO(end) > toISO(termEnd)) break;
+        const part =
+          k === 0 && input.prorateFirst
+            ? (dayDiff(commencement, end) + 1) / daysInBsMonth(startBs.y, startBs.m)
+            : 1;
+        slots.push({ date: end, part, first: k === 0, last: false });
+      }
+      const lastSlot = slots[slots.length - 1];
+      if (input.prorateFirst && lastSlot && toISO(lastSlot.date) < toISO(termEnd)) {
+        const lastBs = adToBs(lastSlot.date);
+        const days = dayDiff(lastSlot.date, termEnd);
+        if (lastBs && days > 0) {
+          slots.push({
+            date: termEnd,
+            part: days / daysInBsMonth(lastBs.y, lastBs.m),
+            first: false,
+            last: true,
+          });
+        }
+      }
+    }
+    if (!slots.length) {
+      // Term shorter than the first BS month end (or a date outside the BS
+      // range): fall back to a single payment at the end of the term.
+      slots.push({ date: termEnd, part: 1, first: true, last: true });
+    }
+  } else {
+    for (let k = 0; k < n; k += 1) {
+      const t = input.timing === 'advance' ? k : k + 1;
+      slots.push({ date: addMonths(commencement, t * freq), part: 1, first: k === 0, last: k === n - 1 });
+    }
+  }
 
   const events = [];
-  for (let k = 0; k < n; k += 1) {
-    const t = input.timing === 'advance' ? k : k + 1;
+  slots.forEach((slot, k) => {
     // Cash amounts are rounded to the cent so that the discounted value and the
     // amortisation schedules are built from exactly the same payments.
-    const gross = round2(grossFor(k));
+    const gross = round2(grossFor(k) * slot.part);
     const net = input.vatInclusive ? round2(gross / vatFactor) : gross;
     const vat = round2(gross - net);
+    const months =
+      (monthEndBasis ? monthsBetween(commencement, slot.date) : (input.timing === 'advance' ? k : k + 1) * freq);
+    const t = months / freq;
     events.push({
       t,
       k,
-      kind: k === 0 && t === 0 ? 'commencement-payment' : 'payment',
+      kind: t === 0 ? 'commencement-payment' : 'payment',
       gross,
       net,
       vat,
-      date: addMonths(commencement, t * freq),
+      date: slot.date,
+      part: slot.part,
+      first: slot.first,
+      last: slot.last,
     });
-  }
+  });
 
-  const terminalT = n;
+  const terminalT = monthEndBasis ? termMonths / freq : n;
   if (input.residualGuarantee > 0) {
     events.push({
       t: terminalT,
@@ -357,6 +455,39 @@ export function computeLease(rawInput = {}) {
       date: addMonths(commencement, terminalT * freq),
     });
   }
+
+  const paymentEvents = events.filter(
+    (e) => e.kind === 'payment' || e.kind === 'commencement-payment',
+  );
+  const firstEvent = paymentEvents[0] || null;
+  const lastEvent = paymentEvents[paymentEvents.length - 1] || null;
+  const bsMonthDaysFor = (dt) => {
+    const bs = adToBs(dt);
+    return bs ? daysInBsMonth(bs.y, bs.m) : 0;
+  };
+  const firstPaymentInfo = firstEvent
+    ? {
+        date: toISO(firstEvent.date),
+        gross: firstEvent.gross,
+        net: firstEvent.net,
+        part: round4(firstEvent.part),
+        prorated: firstEvent.part < 0.99995,
+        days: dayDiff(commencement, firstEvent.date) + 1,
+        monthDays: bsMonthDaysFor(firstEvent.date),
+        basis: input.paymentBasis,
+      }
+    : null;
+  const lastPaymentInfo = lastEvent
+    ? {
+        date: toISO(lastEvent.date),
+        gross: lastEvent.gross,
+        net: lastEvent.net,
+        part: round4(lastEvent.part),
+        prorated: lastEvent.part < 0.99995,
+        days: dayDiff(lastEvent.date, lastEvent.date) + Math.round(lastEvent.part * (bsMonthDaysFor(lastEvent.date) || 30)),
+        monthDays: bsMonthDaysFor(lastEvent.date),
+      }
+    : null;
 
   if (!events.some((e) => e.net > 0) && !(isLessor && input.unguaranteedResidual > 0)) {
     errors.push({ field: 'payment', message: 'Enter a lease payment greater than zero.' });
@@ -500,6 +631,13 @@ export function computeLease(rawInput = {}) {
   let prevT = 0;
   let periodIndex = 0;
 
+  // Month-end billing puts payments on dates that do not sit on the regular
+  // period grid, so remember the actual date of each event time.
+  const dateByT = new Map();
+  for (const event of events) {
+    if (!dateByT.has(event.t)) dateByT.set(event.t, event.date);
+  }
+
   const pushRow = (t, kind, label) => {
     const due = byTime.get(t) || [];
     const net = round2(due.reduce((s, e) => s + e.net, 0));
@@ -520,8 +658,9 @@ export function computeLease(rawInput = {}) {
     depreciatedMonths += monthsThisRow;
     rouCarrying -= depreciation;
 
-    const start = addMonths(commencement, prevT * freq);
-    const end = addMonths(commencement, t * freq);
+    const previousRow = rows[rows.length - 1];
+    const start = parseISO(previousRow?.date) || addMonths(commencement, prevT * freq);
+    const end = dateByT.get(t) || addMonths(commencement, t * freq);
 
     periodIndex += 1;
     rows.push({
@@ -545,7 +684,12 @@ export function computeLease(rawInput = {}) {
       accumulatedDepreciation: rouAsset - rouCarrying,
       rouOpening,
       rouClosing: rouCarrying,
-      notes: due.map((e) => e.kind).filter((k) => k !== 'payment').join(', '),
+      notes: [
+        due.map((e) => e.kind).filter((k) => k !== 'payment').join(', '),
+        due.some((e) => e.part && e.part < 0.99995) ? 'Part month' : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
     });
 
     balance = closing;
@@ -616,19 +760,13 @@ export function computeLease(rawInput = {}) {
   /* -------- monthly roll-forward -------- */
 
   const monthly = buildMonthly({
-    input,
-    events,
+    rows,
     commencement,
-    rate,
-    freq,
-    n,
-    termMonths,
+    months: isLessor ? termMonths : Math.max(termMonths, depreciationMonths),
     openingBalance: liabilityGross,
-    depreciationMonths,
-    monthlyDepreciation,
     rouAsset,
     targetClosing,
-    isLessor,
+    timing: input.timing,
   });
 
   /* -------- fiscal-year grouping (from the monthly walk) -------- */
@@ -640,6 +778,7 @@ export function computeLease(rawInput = {}) {
     commencementISO: toISO(commencement),
     initialLiability: liabilityInitial,
     initialRou: rouAsset,
+    targetClosing,
   });
 
   /* -------- summary -------- */
@@ -662,7 +801,12 @@ export function computeLease(rawInput = {}) {
     depreciationMonths,
     depreciationEndDate: toISO(addMonths(commencement, depreciationMonths)),
     depreciateOverUsefulLife,
-    numberOfPayments: n,
+    numberOfPayments: events.filter((e) => e.kind === 'payment' || e.kind === 'commencement-payment')
+      .length,
+    paymentBasis: input.paymentBasis,
+    prorateFirst: input.prorateFirst,
+    firstPayment: firstPaymentInfo,
+    lastPayment: lastPaymentInfo,
     termMonths,
     frequencyMonths: freq,
     frequencyLabel: FREQUENCY_LABELS[freq],
@@ -761,82 +905,110 @@ export function computeLease(rawInput = {}) {
  * ------------------------------------------------------------------ */
 
 function buildMonthly({
-  input,
-  events,
+  rows,
   commencement,
-  rate,
-  freq,
-  n,
-  termMonths,
+  months,
   openingBalance,
-  depreciationMonths,
-  monthlyDepreciation,
   rouAsset,
   targetClosing,
-  isLessor,
+  timing,
 }) {
-  const months = isLessor ? termMonths : Math.max(termMonths, depreciationMonths);
-  const monthlyRate = Math.pow(1 + rate, 1 / freq) - 1;
+  const boundaries = [];
+  for (let m = 0; m <= months; m += 1) boundaries.push(addMonths(commencement, m));
+  const boundaryIso = boundaries.map((d) => toISO(d));
 
-  // Split each event into the month whose boundary it falls on.
-  const atStart = new Map();
-  const atEnd = new Map();
-  const add = (map, month, event) => {
-    const current = map.get(month) || { net: 0, vat: 0 };
-    current.net += event.net;
-    current.vat += event.vat;
-    map.set(month, current);
+  const monthIndexAt = (dt) => {
+    const iso = toISO(dt);
+    for (let m = 0; m < months; m += 1) {
+      if (iso >= boundaryIso[m] && iso <= boundaryIso[m + 1]) return m;
+    }
+    return iso < boundaryIso[0] ? 0 : months - 1;
   };
 
-  for (const event of events) {
-    const offset = event.t * freq;
-    if (input.timing === 'advance' && event.t < n) {
-      add(atStart, Math.min(offset, months - 1), event);
-    } else {
-      add(atEnd, Math.min(Math.max(offset - 1, 0), months - 1), event);
-    }
-  }
+  const buckets = Array.from({ length: months }, () => ({
+    interest: 0,
+    depreciation: 0,
+    startPay: 0,
+    startVat: 0,
+    endPay: 0,
+    endVat: 0,
+    payments: [],
+  }));
 
-  const rows = [];
+  const record = (date, row, mode) => {
+    // An arrears payment dated on a month boundary closes the previous month;
+    // an advance payment on the boundary opens the month it falls in.
+    const anchor = mode === 'start' ? date : addDays(date, -1);
+    const bucket = buckets[monthIndexAt(anchor)];
+    if (!bucket) return;
+    if (mode === 'start') {
+      bucket.startPay += row.payment;
+      bucket.startVat += row.vat;
+    } else {
+      bucket.endPay += row.payment;
+      bucket.endVat += row.vat;
+    }
+    bucket.payments.push({
+      date: toISO(date),
+      net: round2(row.payment),
+      vat: round2(row.vat),
+      cash: round2(row.cash),
+      kind: mode === 'start' ? 'advance' : 'arrears',
+    });
+  };
+
+  rows.forEach((row, index) => {
+    const date = parseISO(row.date);
+    if (!date) return;
+    if (index === 0) {
+      if (row.payment) record(date, row, 'start');
+      return;
+    }
+    const previous = parseISO(rows[index - 1]?.date);
+    if (previous) {
+      const periodDays = dayDiff(previous, date);
+      if (periodDays > 0) {
+        const firstMonth = monthIndexAt(previous);
+        const lastMonth = monthIndexAt(date);
+        for (let m = firstMonth; m <= lastMonth && m < months; m += 1) {
+          const segStart = toISO(previous) > boundaryIso[m] ? previous : boundaries[m];
+          const segEnd = toISO(date) < boundaryIso[m + 1] ? date : boundaries[m + 1];
+          const days = dayDiff(segStart, segEnd);
+          if (days <= 0) continue;
+          buckets[m].interest += (row.interest * days) / periodDays;
+          buckets[m].depreciation += (row.depreciation * days) / periodDays;
+        }
+      }
+      if (row.payment) record(date, row, timing === 'advance' ? 'start' : 'end');
+    }
+  });
+
+  const out = [];
   let balance = openingBalance;
   let rouCarrying = rouAsset;
-  let depreciated = 0;
 
   for (let m = 0; m < months; m += 1) {
-    const start = addMonths(commencement, m);
-    const end = addMonths(commencement, m + 1);
+    const bucket = buckets[m];
     const opening = balance;
-
-    const startPay = atStart.get(m) || { net: 0, vat: 0 };
-    balance -= startPay.net;
-    const interest = balance * monthlyRate;
-    balance += interest;
-    const endPay = atEnd.get(m) || { net: 0, vat: 0 };
-    balance -= endPay.net;
+    balance -= bucket.startPay;
+    balance += bucket.interest;
+    balance -= bucket.endPay;
     const closing = balance;
 
-    const payment = round2(startPay.net + endPay.net);
-    const vat = round2(startPay.vat + endPay.vat);
+    const payment = round2(bucket.startPay + bucket.endPay);
+    const vat = round2(bucket.startVat + bucket.endVat);
 
     const rouOpening = rouCarrying;
-    const remainingDep = Math.max(0, depreciationMonths - depreciated);
-    const depThisMonth = remainingDep > 0 ? Math.min(1, remainingDep) : 0;
-    const depreciation =
-      depThisMonth > 0
-        ? remainingDep <= 1
-          ? rouCarrying
-          : monthlyDepreciation * depThisMonth
-        : 0;
-    depreciated += depThisMonth;
+    const depreciation = bucket.depreciation;
     rouCarrying -= depreciation;
 
-    rows.push({
+    out.push({
       index: m + 1,
-      monthStart: toISO(start),
-      monthEnd: toISO(end),
-      date: toISO(end),
+      monthStart: boundaryIso[m],
+      monthEnd: boundaryIso[m + 1],
+      date: boundaryIso[m + 1],
       opening: round2Seam(opening),
-      interest,
+      interest: bucket.interest,
       payment,
       vat,
       cash: round2(payment + vat),
@@ -845,20 +1017,24 @@ function buildMonthly({
       depreciation,
       rouOpening: round2Seam(rouOpening),
       rouClosing: round2Seam(rouCarrying),
-      paymentDate: toISO(startPay.net > 0 ? start : end),
+      paymentDate: bucket.payments.length
+        ? bucket.payments[bucket.payments.length - 1].date
+        : boundaryIso[m + 1],
+      paymentList: bucket.payments,
       fiscalKey: null,
       fiscalLabel: null,
-      paymentKind: startPay.net > 0 ? 'advance' : endPay.net > 0 ? 'arrears' : null,
+      paymentKind: bucket.startPay > 0 ? 'advance' : bucket.endPay > 0 ? 'arrears' : null,
     });
   }
 
   // Clear cent-level drift at the end of the walk.
-  const last = rows[rows.length - 1];
+  const last = out[out.length - 1];
   if (last && Math.abs(last.closing - targetClosing) < 0.05) {
     last.closing = round2(targetClosing);
+    last.rouClosing = Math.abs(last.rouClosing) < 0.05 ? 0 : last.rouClosing;
   }
 
-  return rows;
+  return out;
 }
 
 /** Keep tiny floating point noise out of monthly balances. */
@@ -878,6 +1054,7 @@ function buildFiscalReport({
   commencementISO,
   initialLiability,
   initialRou,
+  targetClosing,
 }) {
   const map = new Map();
 
@@ -929,15 +1106,20 @@ function buildFiscalReport({
     row.fiscalLabel = displayFy.label;
 
     // Cash flows land in the year of their payment date.
-    if (row.payment || row.cash) {
-      const payDate = parseISO(row.paymentDate) || start;
+    const payments = row.paymentList && row.paymentList.length
+      ? row.paymentList
+      : row.payment
+        ? [{ date: row.paymentDate, net: row.payment, vat: row.vat, cash: row.cash }]
+        : [];
+    for (const payment of payments) {
+      const payDate = parseISO(payment.date) || start;
       const bucket = bucketFor(fyFor(payDate), row.monthStart);
-      const isCommencement = row.paymentDate === commencementISO;
-      bucket.receipts += row.payment;
-      if (!isCommencement) bucket.principal += row.payment;
-      bucket.vat += row.vat;
-      bucket.cash += row.cash;
-      if (row.payment > 0) bucket.paymentsCount += 1;
+      const isCommencement = payment.date === commencementISO;
+      bucket.receipts += payment.net;
+      if (!isCommencement) bucket.principal += payment.net;
+      bucket.vat += payment.vat;
+      bucket.cash += payment.cash;
+      if (payment.net > 0) bucket.paymentsCount += 1;
     }
 
     // Interest and depreciation are spread by day across fiscal boundaries
@@ -974,19 +1156,17 @@ function buildFiscalReport({
   });
 
   // Chain positions and put the initial measurement in the commencement year.
-  let previous = null;
+  // The chain runs on unrounded values so paisa-level round-off never
+  // accumulates into the closing position.
+  let previousLiability = null;
+  let previousRou = null;
   for (const bucket of ordered) {
-    if (!previous) {
-      bucket.openingLiability = 0;
-      bucket.additions = initialLiability;
-      bucket.openingRou = 0;
-      bucket.rouAdditions = initialRou;
-    } else {
-      bucket.openingLiability = previous.closingLiability;
-      bucket.additions = 0;
-      bucket.openingRou = previous.closingRou;
-      bucket.rouAdditions = 0;
-    }
+    const openingLiability = previousLiability === null ? 0 : previousLiability;
+    const openingRou = previousRou === null ? 0 : previousRou;
+    bucket.openingLiability = round2(openingLiability);
+    bucket.additions = previousLiability === null ? initialLiability : 0;
+    bucket.openingRou = round2(openingRou);
+    bucket.rouAdditions = previousRou === null ? initialRou : 0;
     bucket.receipts = round2(bucket.receipts);
     bucket.netPayments = bucket.receipts;
     bucket.payments = bucket.paymentsCount;
@@ -1002,15 +1182,29 @@ function buildFiscalReport({
     bucket.rouAdditions = round2(bucket.rouAdditions);
     // Positions at the fiscal year end follow from the roll-forward, so a year
     // that straddles 1 Shrawan carries the interest accrued up to that date.
-    bucket.closingLiability = round2(
-      bucket.openingLiability + bucket.additions + bucket.interest - bucket.principal
-    );
-    bucket.closingRou = round2(bucket.openingRou + bucket.rouAdditions - bucket.depreciation);
+    previousLiability =
+      openingLiability + bucket.additions + bucket.interest - bucket.principal;
+    previousRou = openingRou + bucket.rouAdditions - bucket.depreciation;
+    bucket.closingLiability = round2(previousLiability);
+    bucket.closingRou = round2(previousRou);
     if (Math.abs(bucket.closingLiability) < 0.05) bucket.closingLiability = 0;
     if (Math.abs(bucket.closingRou) < 0.05) bucket.closingRou = 0;
     bucket.financeIncome = bucket.interest;
     bucket.isLessor = isLessor;
-    previous = bucket;
+  }
+
+  // Absorb paisa-level float noise in the final year so the report closes on
+  // exactly the same position as the schedule.
+  const lastBucket = ordered[ordered.length - 1];
+  if (lastBucket && previousLiability !== null) {
+    const diff = targetClosing - previousLiability;
+    if (Math.abs(diff) > 0.000001 && Math.abs(diff) < 0.05) {
+      lastBucket.interest = round2(lastBucket.interest + diff);
+      lastBucket.pnl = round2(lastBucket.interest + lastBucket.depreciation);
+      lastBucket.financeIncome = lastBucket.interest;
+      lastBucket.closingLiability = round2(targetClosing);
+      previousLiability = targetClosing;
+    }
   }
 
   return ordered;

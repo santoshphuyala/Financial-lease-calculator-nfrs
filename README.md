@@ -44,6 +44,9 @@ npm test           # calculation-engine and workbook tests (node:test)
   optionally carry the AD year beside the BS year (e.g. `FY 2083/84 · AD 2026/27`).
 - **Lessee or lessor.** The lessor view derecognises the asset and uses the net-investment method.
 - Monthly, quarterly, semi-annual or annual payments, in **advance** or **arrears**
+- **Payment dates on BS month ends** (the Nepali convention) or on the same day each period. On the
+  month-end basis a lease that starts mid-month pays a **prorated first instalment**, and the closing
+  part-month is prorated the same way, so the instalments cover exactly the term
 - Annual escalation — compounding percentage or fixed amount per year
 - VAT-inclusive rentals (recoverable VAT is stripped out and shown as an input credit)
 - Residual value guarantees, purchase options (with a "reasonably certain" test)
@@ -148,7 +151,7 @@ server.mjs             zero-dependency static server
 
 ## Tests
 
-`npm test` runs 44 tests, including:
+`npm test` runs 49 tests, including:
 
 - the IFRS 16 reference example — 10,000 paid annually in arrears for five years at 5%, which must
   discount to **43,294.77**;
