@@ -484,7 +484,9 @@ function renderKpis(result) {
       'kpiLiabilitySub',
       s.commencementPayments > 0
         ? `${fmt.money(s.commencementPayments)} collected on day one · gross ${fmt.money(s.netInvestmentGross)}`
-        : `PV of ${s.numberOfPayments} receipt${s.numberOfPayments === 1 ? '' : 's'} + residual`,
+        : s.unguaranteedResidual > 0
+          ? `PV of ${s.numberOfPayments} receipt${s.numberOfPayments === 1 ? '' : 's'} + residual`
+          : `PV of ${s.numberOfPayments} receipt${s.numberOfPayments === 1 ? '' : 's'} at ${fmt.percent(s.annualRate)} p.a.`,
     );
 
     byId('kpiRouLabel').textContent = 'Gross investment';
@@ -1248,8 +1250,9 @@ function renderFiscal(result) {
     'monthlyNote',
     'The roll-forward is built month by month: payments reduce the balance on the day they are made, ' +
       'interest accrues on the reduced balance, and depreciation runs straight line. The first month ' +
-      'opens at the gross balance before any payment made at commencement, so it can differ from the ' +
-      'liability shown above by that payment. ' +
+      `opens at the gross balance before any payment made at commencement, so it can differ from the ${
+        isLessor ? 'net investment' : 'liability'
+      } shown above by that payment. ` +
       (result.input.dateSystem === 'BS'
         ? 'Fiscal years follow the Bikram Sambat calendar.'
         : 'Fiscal years follow the AD start date chosen in Reporting.'),
