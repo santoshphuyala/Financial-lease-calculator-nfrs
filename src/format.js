@@ -89,7 +89,7 @@ export function toCSV(rows) {
       row
         .map((cell) => {
           if (cell === null || cell === undefined) return '';
-          const text = String(cell);
+          const text = String(typeof cell === 'object' ? cell.value ?? '' : cell);
           return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
         })
         .join(','),

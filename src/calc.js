@@ -833,6 +833,7 @@ export function computeLease(rawInput = {}) {
     Object.assign(summary, {
       netInvestmentGross,
       netInvestmentInitial,
+      pvResidual,
       grossInvestment,
       unearnedFinanceIncome,
       unguaranteedResidual: input.unguaranteedResidual,

@@ -713,10 +713,7 @@ function renderLesseeBuild(result) {
 
 function renderLessorBuild(result) {
   const s = result.summary;
-  const residualPV =
-    s.unguaranteedResidual > 0
-      ? round2(s.unguaranteedResidual / Math.pow(1 + s.periodRate, s.numberOfPayments))
-      : 0;
+  const residualPV = s.pvResidual || 0;
   const receiptsPV = round2(s.netInvestmentGross - residualPV);
 
   byId('buildCardTitle').textContent = 'Net investment build-up';
@@ -1242,7 +1239,7 @@ function renderFiscal(result) {
     .map((row) => {
       const fyLabelText =
         row.system === 'BS' && result.input.showAdFy
-          ? `${row.label} · AD ${fiscalYearOf(parseISO(row.start), 7, 17).shortLabel}`
+          ? `${row.label} · AD ${fiscalYearOf(parseISO(row.start), result.input.fyStartMonth, result.input.fyStartDay).shortLabel}`
           : row.label;
       const fy = `<td class="fy">
           <span class="strong">${escapeHtml(fyLabelText)}</span>
@@ -1910,10 +1907,9 @@ function scheduleRows(result) {
   rows.push(header.map((value) => ({ value, header: true })));
 
   for (const row of result.rows) {
-    const payDate = result.input.timing === 'advance' ? row.periodStart : row.periodEnd;
     const cells = [
       row.kind === 'commencement' ? 'Day 1' : row.index,
-      payDate,
+      row.date,
       row.periodStart,
       row.periodEnd,
       round2(row.opening),
